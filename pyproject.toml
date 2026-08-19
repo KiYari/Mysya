@@ -1,13 +1,29 @@
 [project]
 name = "mysya"
 version = "0.1.0"
-description = "Add your description here"
-requires-python = ">=3.12"
-dependencies = []
+description = "Telegram-бот для технического анализа акций и облигаций через T-Bank Invest API"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiogram>=3.15,<4",
+    "t-tech-investments>=1.49.0",
+    "pandas>=2.2",
+    "ta>=0.11.0",
+    "mplfinance>=0.12.10b0",
+    "matplotlib>=3.9",
+    "python-dotenv>=1.0.1",
+]
 
-[project.scripts]
-mysya = "mysya:main"
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
 
 [build-system]
-requires = ["uv_build>=0.12.5,<0.13.0"]
-build-backend = "uv_build"
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
