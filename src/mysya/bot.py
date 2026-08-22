@@ -49,7 +49,7 @@ async def cmd_analyze(message: Message, command: CommandObject, settings: Settin
     status_msg = await message.answer(f"Анализирую {ticker}...", parse_mode=None)
 
     try:
-        result, chart_bytes = await run_analysis(settings, ticker, timeframe)
+        result, chart_bytes, _benchmark_df = await run_analysis(settings, ticker, timeframe)
     except AnalysisError as exc:
         await status_msg.edit_text(str(exc))
         return

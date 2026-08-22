@@ -34,6 +34,13 @@ TIMEFRAME_CONFIG: dict[str, TimeframeConfig] = {
     "1h": TimeframeConfig(CandleInterval.CANDLE_INTERVAL_HOUR, chunk_days=7, target_candles=200, max_lookback_days=60),
 }
 
+# IMOEX index uid, used as the intermarket benchmark for MOEX shares. Resolved
+# once via the (deprecated but functional) instruments.indicatives() call and
+# hardcoded here to avoid an extra request on every analysis. Indices aren't
+# found via find_instrument() (shares()/bonds() only), and get_candles needs
+# instrument_id for them — figi alone returns NOT_FOUND.
+IMOEX_UID = "4821c9aa-36e8-4743-b37c-861e58581b25"
+
 
 def _pick_tradable(instruments, ticker_upper: str):
     """Pick the best instrument among all sharing `ticker_upper`.
@@ -153,6 +160,23 @@ class TBankClient:
         raise InstrumentNotFoundError(ticker)
 
     async def get_candles_df(self, figi: str, timeframe: Timeframe, display: str | None = None) -> pd.DataFrame:
+        return await self._fetch_candles_df(timeframe, display=display or figi, figi=figi)
+
+    async def get_benchmark_df(self, timeframe: Timeframe) -> pd.DataFrame | None:
+        """IMOEX index candles for the intermarket trend-filter model.
+
+        Returns None on any failure — the benchmark is optional context, so
+        callers must skip the intermarket model rather than fail the whole
+        analysis over it.
+        """
+        try:
+            return await self._fetch_candles_df(timeframe, display="IMOEX", instrument_id=IMOEX_UID)
+        except (NoTradingDataError, AioRequestError, asyncio.TimeoutError):
+            return None
+
+    async def _fetch_candles_df(
+        self, timeframe: Timeframe, *, display: str, figi: str = "", instrument_id: str = ""
+    ) -> pd.DataFrame:
         cfg = TIMEFRAME_CONFIG[timeframe]
         now = datetime.now(timezone.utc)
         lookback_start = now - timedelta(days=cfg.max_lookback_days)
@@ -165,6 +189,7 @@ class TBankClient:
                 response = await asyncio.wait_for(
                     self._client.market_data.get_candles(
                         figi=figi,
+                        instrument_id=instrument_id,
                         from_=chunk_from,
                         to=chunk_to,
                         interval=cfg.interval,
@@ -178,7 +203,7 @@ class TBankClient:
             await asyncio.sleep(0.2)
 
         if not candles:
-            raise NoTradingDataError(display or figi)
+            raise NoTradingDataError(display)
 
         rows = [
             {
@@ -188,6 +213,12 @@ class TBankClient:
                 "low": quotation_to_float(c.low),
                 "close": quotation_to_float(c.close),
                 "volume": c.volume,
+                # Real exchange-reported aggressor-side volumes (not derived
+                # from OHLC) — used by the order-flow / cumulative-delta
+                # model. Zero for indices like IMOEX, which have no traded
+                # volume of their own.
+                "volume_buy": c.volume_buy,
+                "volume_sell": c.volume_sell,
             }
             for c in candles
             if c.is_complete or c is candles[-1]
@@ -195,7 +226,7 @@ class TBankClient:
         df = pd.DataFrame(rows).drop_duplicates(subset="time").sort_values("time")
         df = df.set_index("time")
         if df.empty:
-            raise NoTradingDataError(figi)
+            raise NoTradingDataError(display)
         return df.tail(cfg.target_candles)
 
     async def get_bond_coupons(self, figi: str) -> list[Coupon]:

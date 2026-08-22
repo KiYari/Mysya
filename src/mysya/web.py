@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
         try:
             normalized_timeframe = normalize_timeframe(timeframe)
-            result, chart_bytes = await run_analysis(app.state.settings, ticker, normalized_timeframe)
+            result, chart_bytes, benchmark_df = await run_analysis(app.state.settings, ticker, normalized_timeframe)
         except AnalysisError as exc:
             ctx["error"] = str(exc)
             return templates.TemplateResponse(request, "index.html", ctx)
@@ -75,7 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ctx["verdict_class"] = VERDICT_CLASS.get(result.verdict, "")
         ctx["trend_class"] = TREND_CLASS.get(result.trend, "")
         try:
-            ctx["scenario"] = build_scenario(result)
+            ctx["scenario"] = build_scenario(result, benchmark_df)
         except Exception:
             logger.exception("Scenario build failed for %s", result.instrument.ticker)
         return templates.TemplateResponse(request, "index.html", ctx)

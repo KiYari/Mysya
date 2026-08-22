@@ -26,7 +26,7 @@
         .risk.risk_level        -> "Низкий" | "Умеренный" | "Высокий"
         .risk.max_drawdown_pct  -> float
         .risk.invalidation      -> str (Russian, tooltip only)
-        .algorithms         -> list of 4 per-model rows, each with:
+        .algorithms         -> list of 6 per-model rows, each with:
             .name             -> str, Russian model name
             .action           -> str
             .entry            -> float
@@ -37,12 +37,18 @@
             .trigger          -> str (Russian, key trigger)
             .inputs           -> list of (label, value) string pairs
             .formula          -> str (Russian, the exact arithmetic used)
-        .probability_breakdown -> list of 4 rows, each with:
+        .probability_breakdown -> list of 6 rows, each with:
             .name                    -> str, Russian model name
             .weight_pct              -> float
             .model_probability_pct   -> float
             .contribution_pp         -> float (weight × model probability)
             .agrees                  -> bool (agrees with the consensus direction)
+        .intermarket        -> IMOEX broad-market filter (dampens, doesn't add a model row):
+            .applied          -> bool (False for bonds, or if IMOEX data was unavailable)
+            .benchmark_trend  -> "Бычий" | "Медвежий" | "Флэт" | None
+            .aligned          -> bool | None (does IMOEX agree with the consensus direction)
+            .dampening        -> float (multiplier already baked into probability_pct)
+            .note             -> str (Russian, explains what happened and why)
 
   Whoever wires up the real route/backend should pass `scenario=None` by
   default and populate it after the ensemble engine runs.
@@ -262,6 +268,14 @@
               </table>
             </div>
             <div class="scenario-algo-formula scenario-probability-formula">{{ h.probability_formula }}</div>
+
+            {% if h.intermarket.applied %}
+            <div class="scenario-intermarket{% if h.intermarket.aligned %} scenario-intermarket-ok{% else %} scenario-intermarket-warn{% endif %}">
+              <span class="scenario-intermarket-label">Фильтр IMOEX ({{ h.intermarket.benchmark_trend }})</span>
+              <p>{{ h.intermarket.note }}</p>
+            </div>
+            {% endif %}
+
             <div class="scenario-ensemble-summary">
               <div class="scenario-ensemble-summary-title">Итог</div>
               <p>{{ h.probability_summary }}</p>

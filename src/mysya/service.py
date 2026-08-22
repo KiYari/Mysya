@@ -2,6 +2,7 @@
 
 import asyncio
 
+import pandas as pd
 from t_tech.invest.exceptions import AioRequestError
 
 from .analyzer import AnalysisResult, analyze_instrument
@@ -23,11 +24,18 @@ def normalize_timeframe(raw: str) -> str:
     return "1h" if timeframe_raw == "1H" else timeframe_raw
 
 
-async def run_analysis(settings: Settings, ticker: str, timeframe: str) -> tuple[AnalysisResult, bytes]:
+async def run_analysis(
+    settings: Settings, ticker: str, timeframe: str
+) -> tuple[AnalysisResult, bytes, pd.DataFrame | None]:
     """Fetch data for `ticker`, analyze it, and render its chart.
 
     Raises `AnalysisError` with a Russian, user-facing message on any
     recoverable failure (unknown ticker, no trading data, API timeout/error).
+
+    The third return value is IMOEX candles for the scenario engine's
+    intermarket filter — only fetched for shares (index membership is
+    meaningless for bonds), and `None` if unavailable; a benchmark hiccup
+    must never fail the main analysis.
     """
     ticker = ticker.strip().upper()
     if not ticker:
@@ -42,6 +50,10 @@ async def run_analysis(settings: Settings, ticker: str, timeframe: str) -> tuple
             if instrument.instrument_type == "bond":
                 bond_coupons = await client.get_bond_coupons(instrument.figi)
 
+            benchmark_df = None
+            if instrument.instrument_type == "share":
+                benchmark_df = await client.get_benchmark_df(timeframe)
+
         result = analyze_instrument(df, instrument, timeframe, bond_coupons)
         chart_bytes = await asyncio.to_thread(
             build_chart, result.df, f"{instrument.name} ({timeframe})"
@@ -55,4 +67,4 @@ async def run_analysis(settings: Settings, ticker: str, timeframe: str) -> tuple
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
 
-    return result, chart_bytes
+    return result, chart_bytes, benchmark_df

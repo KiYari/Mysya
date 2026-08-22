@@ -57,7 +57,7 @@ def test_index_renders_form(client):
 
 def test_analyze_success_renders_result(client, monkeypatch):
     async def fake_run_analysis(settings, ticker, timeframe):
-        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata"
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
 
     monkeypatch.setattr("mysya.web.run_analysis", fake_run_analysis)
 

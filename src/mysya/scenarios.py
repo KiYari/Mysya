@@ -3,21 +3,35 @@
 Pure arithmetic over an already-computed :class:`~mysya.analyzer.AnalysisResult`.
 No LLM calls, no network calls.
 
-Four independent scoring models ("Тренд и импульс", "Волатильность и диапазон",
-"Осциллятор и пивоты", "Полосы Боллинджера") each propose their own
-entry/stop-loss/take-profit/probability for three horizons (short/medium/
-long-term). The horizon's displayed scenario is a confidence-weighted
-consensus across the models that agree with the majority direction; the
-horizon with the highest consensus probability is flagged as the most likely
-scenario.
+Six independent scoring models ("Тренд и импульс", "Волатильность и диапазон",
+"Осциллятор и пивоты", "Полосы Боллинджера", "Объём и институциональный след",
+"Ордерфлоу") each propose their own entry/stop-loss/take-profit/probability
+for three horizons (short/medium/long-term). The horizon's displayed scenario
+is a confidence-weighted consensus across the models that agree with the
+majority direction; the horizon with the highest consensus probability is
+flagged as the most likely scenario. A seventh factor — the IMOEX broad-market
+trend — doesn't produce its own entry/SL/TP (an index has no tradeable levels
+for a single stock), so it acts as a probability dampener instead: it softens
+the final confidence when a share's scenario runs against a strong opposing
+index trend, unless the stock's own momentum is extreme enough to override it.
 
 Every model result and every consensus figure carries the exact inputs and
 formula text used to derive it, so the UI can show a genuine calculation
 breakdown rather than restating the same numbers without justification.
+
+Two models are intentionally *not* implemented as specced upstream, because
+the data doesn't exist for what this app analyzes:
+  - Open Interest has no meaning for shares/bonds — it's a futures-only
+    concept, and T-Bank Invest API doesn't expose futures here.
+  - The order-flow model below uses REAL exchange-reported aggressor volume
+    (`volume_buy`/`volume_sell` per candle from the API) for cumulative
+    delta — not a synthetic proxy — but is explicitly a same-candle
+    approximation, not tick-by-tick order flow.
 """
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from .analyzer import AnalysisResult
@@ -32,6 +46,8 @@ MODEL_LABELS: dict[str, str] = {
     "volatility": "Волатильность и диапазон (ATR/S-R)",
     "oscillator": "Осциллятор и пивоты (RSI/Pivot)",
     "bollinger": "Полосы Боллинджера (сжатие/расширение)",
+    "volume": "Объём и институциональный след (VWAP/CMF/POC)",
+    "orderflow": "Ордерфлоу (кумулятивная дельта)",
 }
 
 
@@ -50,18 +66,24 @@ class _HorizonConfig:
 # near-term boundary; medium/long horizons project ATR-scaled targets that
 # legitimately overshoot it, so only the trend/volatility models cap against
 # it, and only here.
+#
+# Order flow (cumulative delta from same-candle buy/sell volume) is a
+# short-lookback signal — it says little about a 60-90 day position, so its
+# weight drops sharply for longer horizons. Volume/institutional footprint
+# stays weighted throughout since accumulation/distribution patterns play out
+# over days-to-weeks, not just the current candle.
 _HORIZONS: list[_HorizonConfig] = [
     _HorizonConfig(
         "short_term", "Краткосрок (1-7 дней)", 1.2, 2.0, True,
-        {"trend": 0.35, "volatility": 0.15, "oscillator": 0.20, "bollinger": 0.30},
+        {"trend": 0.25, "volatility": 0.10, "oscillator": 0.15, "bollinger": 0.20, "volume": 0.15, "orderflow": 0.15},
     ),
     _HorizonConfig(
         "medium_term", "Среднесрок (14-30 дней)", 2.5, 2.5, False,
-        {"trend": 0.30, "volatility": 0.30, "oscillator": 0.25, "bollinger": 0.15},
+        {"trend": 0.22, "volatility": 0.23, "oscillator": 0.18, "bollinger": 0.12, "volume": 0.18, "orderflow": 0.07},
     ),
     _HorizonConfig(
         "long_term", "Долгосрок (60-90+ дней)", 4.5, 3.0, False,
-        {"trend": 0.20, "volatility": 0.35, "oscillator": 0.30, "bollinger": 0.15},
+        {"trend": 0.16, "volatility": 0.28, "oscillator": 0.24, "bollinger": 0.12, "volume": 0.16, "orderflow": 0.04},
     ),
 ]
 
@@ -99,6 +121,22 @@ class RiskAnalytics:
 
 
 @dataclass
+class IntermarketFilter:
+    """IMOEX broad-market trend check — a dampener, not a scored model.
+
+    An index has no Entry/SL/TP that means anything for a single stock, so
+    it can't be an ensemble member the way the other six models are. Instead
+    it softens `probability_pct` after the fact when the stock's scenario
+    runs against a strong opposing index trend.
+    """
+    applied: bool
+    benchmark_trend: str | None
+    aligned: bool | None
+    dampening: float
+    note: str
+
+
+@dataclass
 class HorizonScenario:
     horizon: str
     horizon_label: str
@@ -114,6 +152,7 @@ class HorizonScenario:
     probability_formula: str
     consensus_formula: str
     risk: RiskAnalytics
+    intermarket: IntermarketFilter
     algorithms: list[AlgorithmResult] = field(default_factory=list)
     probability_breakdown: list[ProbabilityFactor] = field(default_factory=list)
 
@@ -249,6 +288,108 @@ def _bollinger_state(df: pd.DataFrame) -> tuple[str, float, float, float]:
     if width_now > 1.2 * width_avg:
         return "expansion", width_now, width_avg, bb_mid
     return "normal", width_now, width_avg, bb_mid
+
+
+def _vwap_and_cmf(df: pd.DataFrame, window: int = 20) -> tuple[float, float]:
+    """Anchored VWAP + Chaikin Money Flow over the trailing `window` bars."""
+    recent = df.tail(min(window, len(df)))
+    volume = recent["volume"]
+    vol_sum = float(volume.sum())
+
+    typical = (recent["high"] + recent["low"] + recent["close"]) / 3
+    vwap = float((typical * volume).sum() / vol_sum) if vol_sum > 0 else float(recent["close"].iloc[-1])
+
+    hl_range = (recent["high"] - recent["low"]).replace(0, np.nan)
+    mfm = (((recent["close"] - recent["low"]) - (recent["high"] - recent["close"])) / hl_range).fillna(0.0)
+    cmf = float((mfm * volume).sum() / vol_sum) if vol_sum > 0 else 0.0
+    return vwap, cmf
+
+
+def _volume_profile(df: pd.DataFrame, lookback: int = 60, bins: int = 24) -> tuple[float, float, float]:
+    """Point of Control + 70% Value Area (VAH/VAL) from a binned volume histogram."""
+    recent = df.tail(min(lookback, len(df)))
+    close_now = float(recent["close"].iloc[-1])
+    if recent["volume"].sum() <= 0:
+        return close_now, close_now, close_now
+
+    lo, hi = float(recent["low"].min()), float(recent["high"].max())
+    if hi <= lo:
+        return close_now, close_now, close_now
+
+    edges = np.linspace(lo, hi, bins + 1)
+    typical = ((recent["high"] + recent["low"] + recent["close"]) / 3).to_numpy()
+    volume = recent["volume"].to_numpy(dtype=float)
+    bucket_idx = np.clip(np.digitize(typical, edges) - 1, 0, bins - 1)
+
+    vol_by_bucket = np.zeros(bins)
+    np.add.at(vol_by_bucket, bucket_idx, volume)
+
+    poc_idx = int(np.argmax(vol_by_bucket))
+    poc = float((edges[poc_idx] + edges[poc_idx + 1]) / 2)
+
+    total = vol_by_bucket.sum()
+    target = total * 0.7
+    lo_idx = hi_idx = poc_idx
+    acc = vol_by_bucket[poc_idx]
+    while acc < target and (lo_idx > 0 or hi_idx < bins - 1):
+        expand_lo = vol_by_bucket[lo_idx - 1] if lo_idx > 0 else -1.0
+        expand_hi = vol_by_bucket[hi_idx + 1] if hi_idx < bins - 1 else -1.0
+        if expand_hi >= expand_lo:
+            hi_idx += 1
+            acc += vol_by_bucket[hi_idx]
+        else:
+            lo_idx -= 1
+            acc += vol_by_bucket[lo_idx]
+
+    val = float(edges[lo_idx])
+    vah = float(edges[hi_idx + 1])
+    return poc, vah, val
+
+
+def _benchmark_trend(benchmark_df: pd.DataFrame | None) -> str | None:
+    """Bull/bear/flat read on IMOEX, independent of analyzer.py's full
+    indicator pipeline — the benchmark is a lightweight side-fetch (close
+    prices only; indices carry no real volume), not a full AnalysisResult."""
+    if benchmark_df is None or len(benchmark_df) < 50:
+        return None
+    close = benchmark_df["close"]
+    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
+    ema200 = float(close.ewm(span=200, adjust=False).mean().iloc[-1]) if len(close) >= 200 else float(close.mean())
+    price = float(close.iloc[-1])
+    if price > ema50 > ema200:
+        return "Бычий"
+    if price < ema50 < ema200:
+        return "Медвежий"
+    return "Флэт"
+
+
+def _apply_intermarket_filter(
+    consensus_family: str, consensus_score: float, benchmark_trend: str | None, result: AnalysisResult
+) -> IntermarketFilter:
+    if result.instrument.instrument_type != "share":
+        return IntermarketFilter(False, None, None, 1.0, "Фильтр по индексу IMOEX применяется только к акциям")
+    if benchmark_trend is None:
+        return IntermarketFilter(False, None, None, 1.0, "Данные по IMOEX недоступны — фильтр не применён")
+    if consensus_family == "neutral":
+        return IntermarketFilter(False, benchmark_trend, None, 1.0, "Нет активного сценария — фильтр по IMOEX не требуется")
+
+    benchmark_family = {"Бычий": "bullish", "Медвежий": "bearish", "Флэт": "neutral"}[benchmark_trend]
+    if benchmark_family in ("neutral", consensus_family):
+        return IntermarketFilter(
+            True, benchmark_trend, True, 1.0, f"Тренд IMOEX ({benchmark_trend}) не противоречит сценарию"
+        )
+
+    if abs(consensus_score) >= 0.8:
+        return IntermarketFilter(
+            True, benchmark_trend, False, 1.0,
+            f"Тренд IMOEX ({benchmark_trend}) противоречит сценарию, но внутренний импульс акции экстремален "
+            f"(|score|={abs(consensus_score):.2f}) — фильтр не снижает вероятность",
+        )
+
+    return IntermarketFilter(
+        True, benchmark_trend, False, 0.75,
+        f"Тренд IMOEX ({benchmark_trend}) противоречит сценарию — вероятность снижена (×0.75)",
+    )
 
 
 @dataclass
@@ -462,11 +603,112 @@ def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
+def _model_volume(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+    """Volume & institutional footprint: anchored VWAP + CMF(20) + Volume Profile POC/VAH/VAL."""
+    df = result.df
+    vwap, cmf = _vwap_and_cmf(df)
+    poc, vah, val = _volume_profile(df)
+
+    vwap_component = _clip((result.close - vwap) / atr, -1, 1)
+    cmf_component = _clip(cmf / 0.05, -1, 1)
+    poc_component = _clip((result.close - poc) / atr, -1, 1)
+
+    score = _clip(0.45 * vwap_component + 0.35 * cmf_component + 0.20 * poc_component, -1, 1)
+    direction = _direction(score)
+    family = _family(direction)
+    entry = _entry_price(direction, result)
+    stop_loss, take_profit, risk_reward = _directional_levels(
+        family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, val, vah, True
+    )
+
+    trigger = (
+        f"Цена {'выше' if result.close >= vwap else 'ниже'} VWAP({vwap:.2f}), "
+        f"CMF(20)={cmf:+.3f}, POC={poc:.2f} (VAH {vah:.2f} / VAL {val:.2f})"
+    )
+    probability = _clip(50 + 35 * abs(score), 30, 92)
+
+    inputs = [
+        ("Anchored VWAP", f"{vwap:.2f}"),
+        ("CMF(20)", f"{cmf:+.3f}"),
+        ("POC (объёмный узел)", f"{poc:.2f}"),
+        ("Value Area (VAL–VAH)", f"{val:.2f}–{vah:.2f}"),
+    ]
+    formula = (
+        f"score = 0.45×clip((Close−VWAP)/ATR) + 0.35×clip(CMF/0.05) + 0.20×clip((Close−POC)/ATR) = {score:+.2f}. "
+        + _atr_level_formula(family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, stop_loss, take_profit)
+        + " (ограничено Value Area VAL/VAH)"
+    )
+    return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
+
+
+def _model_orderflow(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+    """Order flow: cumulative delta from REAL exchange-reported aggressor
+    volume (`volume_buy`/`volume_sell` per candle) — not a synthetic proxy,
+    but a same-candle approximation, not tick-by-tick order flow. Rising
+    delta while price dips reads as hidden accumulation (bullish
+    divergence); falling delta during a rally reads as distribution. No
+    Open Interest — that's a futures concept and doesn't apply here.
+    """
+    df = result.df
+    window = min(20, len(df) - 1)
+    if window <= 0 or "volume_buy" not in df.columns:
+        return _ModelSignal(
+            0.0, result.close, None, None, None, 35.0,
+            "Нет данных по объёму покупок/продаж",
+            [("Данные объёма покупок/продаж", "недоступны")],
+            "Недостаточно данных для расчёта дельты",
+        )
+
+    recent = df.tail(window)
+    delta_sum = float((recent["volume_buy"] - recent["volume_sell"]).sum())
+    vol_sum = float(recent["volume"].sum())
+    imbalance = delta_sum / vol_sum if vol_sum > 0 else 0.0
+    price_change = float(df["close"].iloc[-1] - df["close"].iloc[-window - 1])
+
+    if price_change < 0 and delta_sum > 0:
+        kind = "бычья дивергенция (накопление)"
+        score = _clip(abs(imbalance) * 1.5, -1, 1)
+    elif price_change > 0 and delta_sum < 0:
+        kind = "медвежья дивергенция (распределение)"
+        score = -_clip(abs(imbalance) * 1.5, -1, 1)
+    elif delta_sum != 0:
+        kind = "покупки подтверждают движение" if delta_sum > 0 else "продажи подтверждают движение"
+        score = _clip(imbalance, -1, 1)
+    else:
+        kind = "дельта нейтральна"
+        score = 0.0
+
+    direction = _direction(score)
+    family = _family(direction)
+    entry = _entry_price(direction, result)
+    stop_loss, take_profit, risk_reward = _directional_levels(
+        family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, None, None, False
+    )
+
+    trigger = f"Дельта {delta_sum:+.0f} ({imbalance:+.1%} объёма) за {window} баров при Δцены {price_change:+.2f} — {kind}"
+    probability = _clip(50 + 40 * abs(score), 30, 90)
+
+    inputs = [
+        ("Дельта (buy−sell)", f"{delta_sum:+.0f}"),
+        ("Объём за период", f"{vol_sum:.0f}"),
+        ("Дисбаланс", f"{imbalance:+.1%}"),
+        ("Изменение цены за период", f"{price_change:+.2f}"),
+    ]
+    formula = (
+        f"imbalance = Δ/объём = {imbalance:+.1%} ({kind}); score = {score:+.2f}. "
+        + _atr_level_formula(family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, stop_loss, take_profit)
+        + ". Open Interest не используется — неприменим к акциям/облигациям."
+    )
+    return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
+
+
 _MODEL_FUNCS = {
     "trend": _model_trend,
     "volatility": _model_volatility,
     "oscillator": _model_oscillator,
     "bollinger": _model_bollinger,
+    "volume": _model_volume,
+    "orderflow": _model_orderflow,
 }
 
 
@@ -487,7 +729,9 @@ def _consensus_invalidation(family: str, stop_loss: float | None, result: Analys
     return "Модели не сформировали консенсус — активного сценария нет"
 
 
-def _build_horizon(cfg: _HorizonConfig, result: AnalysisResult, atr: float) -> HorizonScenario:
+def _build_horizon(
+    cfg: _HorizonConfig, result: AnalysisResult, atr: float, benchmark_trend: str | None
+) -> HorizonScenario:
     signals: dict[str, _ModelSignal] = {
         key: func(result, atr, cfg) for key, func in _MODEL_FUNCS.items()
     }
@@ -566,6 +810,11 @@ def _build_horizon(cfg: _HorizonConfig, result: AnalysisResult, atr: float) -> H
         probability_formula = "Консенсус не сформирован (модели разошлись по направлению) — используется базовая вероятность 35%"
         consensus_formula = "Нет согласных моделей — Entry = текущая цена, уровни сделки не рассчитываются"
 
+    intermarket = _apply_intermarket_filter(consensus_family, consensus_score, benchmark_trend, result)
+    if intermarket.dampening != 1.0:
+        probability_pct = round(_clip(probability_pct * intermarket.dampening, 5, 97), 1)
+        probability_formula += f" Скорректировано фильтром IMOEX: ×{intermarket.dampening:.2f} → {probability_pct:.1f}%"
+
     max_drawdown_pct = abs(entry - stop_loss) / entry * 100 if stop_loss is not None else 0.0
     risk_level = _risk_level(max_drawdown_pct) if consensus_family != "neutral" else "Низкий"
     invalidation = _consensus_invalidation(consensus_family, stop_loss, result)
@@ -602,14 +851,16 @@ def _build_horizon(cfg: _HorizonConfig, result: AnalysisResult, atr: float) -> H
         probability_formula=probability_formula,
         consensus_formula=consensus_formula,
         risk=RiskAnalytics(risk_level=risk_level, max_drawdown_pct=max_drawdown_pct, invalidation=invalidation),
+        intermarket=intermarket,
         algorithms=algorithms,
         probability_breakdown=probability_breakdown,
     )
 
 
-def build_scenario(result: AnalysisResult) -> TradeScenario:
+def build_scenario(result: AnalysisResult, benchmark_df: pd.DataFrame | None = None) -> TradeScenario:
     atr = _resolve_atr(result)
-    horizons = [_build_horizon(cfg, result, atr) for cfg in _HORIZONS]
+    benchmark_trend = _benchmark_trend(benchmark_df)
+    horizons = [_build_horizon(cfg, result, atr, benchmark_trend) for cfg in _HORIZONS]
 
     winner = max(horizons, key=lambda h: h.probability_pct)
     for h in horizons:
