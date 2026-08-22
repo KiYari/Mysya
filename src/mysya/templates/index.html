@@ -138,6 +138,37 @@
     form { flex-direction: column; align-items: stretch; }
     button[type=submit] { width: 100%; }
   }
+
+  .skel {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+    border-radius: 6px;
+  }
+  .skel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+    animation: skel-shimmer 1.4s infinite;
+  }
+  @keyframes skel-shimmer {
+    100% { transform: translateX(100%); }
+  }
+  .skel-title { width: 45%; height: 22px; margin-bottom: 10px; }
+  .skel-sub { width: 25%; height: 14px; margin-bottom: 16px; }
+  .skel-price { width: 35%; height: 30px; margin-bottom: 16px; }
+  .skel-badge { width: 130px; height: 24px; border-radius: 999px; margin-bottom: 16px; }
+  .skel-metric { height: 52px; }
+  .skel-line { height: 12px; margin-bottom: 8px; }
+  .skel-line:nth-child(2) { width: 90%; }
+  .skel-line:nth-child(3) { width: 75%; }
+  .skel-chart { width: 100%; height: 320px; margin-top: 16px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .skel::after { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -173,12 +204,29 @@
     </div>
   </div>
 
+  <div class="card" id="skeleton" hidden aria-hidden="true">
+    <div class="skel skel-title"></div>
+    <div class="skel skel-sub"></div>
+    <div class="skel skel-price"></div>
+    <div class="skel skel-badge"></div>
+    <div class="metrics">
+      <div class="skel skel-metric"></div>
+      <div class="skel skel-metric"></div>
+      <div class="skel skel-metric"></div>
+      <div class="skel skel-metric"></div>
+    </div>
+    <div class="skel skel-line" style="margin-top: 20px;"></div>
+    <div class="skel skel-line"></div>
+    <div class="skel skel-line"></div>
+    <div class="skel skel-chart"></div>
+  </div>
+
   {% if error %}
   <div class="alert" role="alert">{{ error }}</div>
   {% endif %}
 
   {% if result %}
-  <div class="card">
+  <div class="card" id="result">
     <div class="result-title">
       <h2>{{ result.instrument.name }}</h2>
       <span class="ticker">{{ result.instrument.ticker }} · {{ timeframes.get(result.timeframe, result.timeframe) }}</span>
@@ -286,6 +334,20 @@
       document.getElementById("ticker").value = btn.dataset.ticker;
       document.getElementById("timeframe").value = btn.dataset.timeframe;
     });
+  });
+
+  var analyzeForm = document.querySelector("form[action='/analyze']");
+  analyzeForm.addEventListener("submit", function () {
+    var submitBtn = analyzeForm.querySelector("button[type=submit]");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Анализирую…";
+
+    var existingResult = document.getElementById("result");
+    if (existingResult) existingResult.hidden = true;
+    var existingAlert = document.querySelector(".alert");
+    if (existingAlert) existingAlert.hidden = true;
+
+    document.getElementById("skeleton").hidden = false;
   });
 </script>
 </body>

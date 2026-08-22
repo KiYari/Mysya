@@ -7,7 +7,6 @@ import pandas as pd
 from t_tech.invest import (
     AsyncClient,
     CandleInterval,
-    GetBondCouponsRequest,
     HistoricCandle,
     InstrumentStatus,
     Quotation,
@@ -204,11 +203,9 @@ class TBankClient:
         try:
             response = await asyncio.wait_for(
                 self._client.instruments.get_bond_coupons(
-                    request=GetBondCouponsRequest(
-                        figi=figi,
-                        from_=now,
-                        to=now + timedelta(days=370),
-                    )
+                    figi=figi,
+                    from_=now,
+                    to=now + timedelta(days=370),
                 ),
                 timeout=REQUEST_TIMEOUT,
             )
