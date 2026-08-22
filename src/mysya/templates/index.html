@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mysya — Технический анализ</title>
+<style>
+  :root {
+    --bg: #131722;
+    --panel: #1c2230;
+    --panel-border: #2b3245;
+    --text: #e8ebf2;
+    --text-dim: #9aa4b8;
+    --accent: #2196f3;
+    --accent-hover: #4dabf5;
+    --green: #26a65b;
+    --red: #e5484d;
+    --amber: #d4a017;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 780px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { margin-bottom: 24px; }
+  header h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  header p { margin: 0; color: var(--text-dim); font-size: 0.95rem; }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+
+  form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 0.85rem; color: var(--text-dim); }
+  .field-ticker { flex: 1 1 220px; }
+  .field-timeframe { flex: 0 0 160px; }
+
+  input[type=text], select {
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 1rem;
+    width: 100%;
+    outline: none;
+  }
+  input[type=text]:focus, select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(33, 150, 243, 0.25);
+  }
+  input[type=text]::placeholder { color: var(--text-dim); }
+
+  button {
+    background: var(--accent);
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 22px;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 46px;
+  }
+  button:hover, button:focus-visible { background: var(--accent-hover); }
+  button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+  button:active { transform: translateY(1px); }
+
+  .examples { margin-top: 12px; font-size: 0.85rem; color: var(--text-dim); }
+  .examples button {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--panel-border);
+    font-weight: 500;
+    font-size: 0.85rem;
+    padding: 6px 12px;
+    min-height: auto;
+    margin: 4px 6px 0 0;
+  }
+  .examples button:hover, .examples button:focus-visible { background: rgba(33, 150, 243, 0.15); color: var(--accent-hover); }
+
+  .alert {
+    background: rgba(229, 72, 77, 0.12);
+    border: 1px solid var(--red);
+    color: #ffb3b5;
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 20px;
+  }
+
+  .result-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+  .result-title h2 { margin: 0; font-size: 1.3rem; }
+  .result-title .ticker { color: var(--text-dim); font-size: 1rem; }
+  .price { font-size: 1.6rem; font-weight: 700; margin: 8px 0 16px; }
+
+  .badge {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 0.85rem;
+    letter-spacing: 0.02em;
+  }
+  .verdict-strong-buy, .verdict-buy { background: rgba(38, 166, 91, 0.18); color: #4fd88a; }
+  .verdict-neutral { background: rgba(212, 160, 23, 0.18); color: #f0c04a; }
+  .verdict-sell, .verdict-strong-sell { background: rgba(229, 72, 77, 0.18); color: #ff8a8d; }
+
+  .trend-up { color: #4fd88a; font-weight: 600; }
+  .trend-down { color: #ff8a8d; font-weight: 600; }
+  .trend-flat { color: #f0c04a; font-weight: 600; }
+
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
+  .metric { background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 10px 12px; }
+  .metric .label { color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  .metric .value { font-size: 1.05rem; font-weight: 600; margin-top: 2px; }
+
+  .reasons { margin: 16px 0 0; padding-left: 20px; color: var(--text-dim); }
+  .reasons li { margin-bottom: 4px; }
+
+  .chart-img { width: 100%; height: auto; border-radius: 8px; margin-top: 16px; display: block; }
+
+  .section-title { font-size: 0.95rem; color: var(--text-dim); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 0.03em; }
+
+  footer { color: var(--text-dim); font-size: 0.82rem; margin-top: 32px; }
+  footer code { background: var(--panel); padding: 2px 6px; border-radius: 4px; }
+
+  @media (max-width: 480px) {
+    .field-timeframe { flex-basis: 100%; }
+    form { flex-direction: column; align-items: stretch; }
+    button[type=submit] { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Mysya</h1>
+    <p>Технический анализ акций и облигаций через T-Bank Invest API</p>
+  </header>
+
+  <div class="card">
+    <form method="post" action="/analyze">
+      <div class="field field-ticker">
+        <label for="ticker">Тикер</label>
+        <input type="text" id="ticker" name="ticker" placeholder="SBER" value="{{ ticker }}" autocomplete="off" autocapitalize="characters" required>
+      </div>
+      <div class="field field-timeframe">
+        <label for="timeframe">Таймфрейм</label>
+        <select id="timeframe" name="timeframe">
+          {% for code, label in timeframes.items() %}
+          <option value="{{ code }}" {% if code == timeframe %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <button type="submit">Проанализировать</button>
+      </div>
+    </form>
+    <div class="examples">
+      Примеры:
+      <button type="button" data-ticker="SBER" data-timeframe="D">SBER</button>
+      <button type="button" data-ticker="GAZP" data-timeframe="D">GAZP</button>
+      <button type="button" data-ticker="SU26238RMFS4" data-timeframe="W">SU26238RMFS4</button>
+    </div>
+  </div>
+
+  {% if error %}
+  <div class="alert" role="alert">{{ error }}</div>
+  {% endif %}
+
+  {% if result %}
+  <div class="card">
+    <div class="result-title">
+      <h2>{{ result.instrument.name }}</h2>
+      <span class="ticker">{{ result.instrument.ticker }} · {{ timeframes.get(result.timeframe, result.timeframe) }}</span>
+    </div>
+    <div class="price">{{ "%.2f"|format(result.close) }} {{ result.instrument.currency|upper }}</div>
+
+    <span class="badge {{ verdict_class }}">Вердикт: {{ result.verdict }}</span>
+
+    <div class="metrics">
+      <div class="metric">
+        <div class="label">Тренд</div>
+        <div class="value {{ trend_class }}">{{ result.trend }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">RSI(14)</div>
+        <div class="value">{{ "%.1f"|format(result.rsi) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">MACD / Signal</div>
+        <div class="value">{{ "%.4f"|format(result.macd) }} / {{ "%.4f"|format(result.macd_signal) }}</div>
+      </div>
+      {% if result.support is not none %}
+      <div class="metric">
+        <div class="label">Поддержка</div>
+        <div class="value">{{ "%.2f"|format(result.support) }}</div>
+      </div>
+      {% endif %}
+      {% if result.resistance is not none %}
+      <div class="metric">
+        <div class="label">Сопротивление</div>
+        <div class="value">{{ "%.2f"|format(result.resistance) }}</div>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if result.bond_metrics %}
+    <div class="section-title">Облигация</div>
+    <div class="metrics">
+      <div class="metric">
+        <div class="label">Номинал</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.nominal) }} {{ result.instrument.currency|upper }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">Цена от номинала</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.price_pct) }}% ({{ "премия" if result.bond_metrics.discount_pct >= 0 else "дисконт" }} {{ "%.2f"|format(result.bond_metrics.discount_pct|abs) }}%)</div>
+      </div>
+      {% if result.bond_metrics.current_yield is not none %}
+      <div class="metric">
+        <div class="label">Текущая доходность</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.current_yield) }}% годовых</div>
+      </div>
+      {% endif %}
+      {% if result.bond_metrics.days_to_maturity is not none %}
+      <div class="metric">
+        <div class="label">До погашения</div>
+        <div class="value">{{ result.bond_metrics.days_to_maturity }} дн.</div>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if result.reasons %}
+    <div class="section-title">Обоснование</div>
+    <ul class="reasons">
+      {% for reason in result.reasons %}
+      <li>{{ reason }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if result.trade_levels %}
+    <div class="section-title">Уровни сделки</div>
+    <div class="metrics">
+      <div class="metric">
+        <div class="label">Entry</div>
+        <div class="value">{{ "%.2f"|format(result.trade_levels.entry) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">Stop-Loss</div>
+        <div class="value">{{ "%.2f"|format(result.trade_levels.stop_loss) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">Take-Profit</div>
+        <div class="value">{{ "%.2f"|format(result.trade_levels.take_profit) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">R/R</div>
+        <div class="value">1:{{ "%.1f"|format(result.trade_levels.risk_reward) }}</div>
+      </div>
+    </div>
+    {% endif %}
+
+    <img class="chart-img" src="{{ chart_data_uri }}" alt="График {{ result.instrument.ticker }} ({{ result.timeframe }})">
+  </div>
+  {% endif %}
+
+  <footer>
+    Тот же анализ доступен в Telegram-боте: <code>/analyze {{ ticker or "SBER" }} {{ timeframe }}</code>
+  </footer>
+</div>
+
+<script>
+  document.querySelectorAll(".examples button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.getElementById("ticker").value = btn.dataset.ticker;
+      document.getElementById("timeframe").value = btn.dataset.timeframe;
+    });
+  });
+</script>
+</body>
+</html>

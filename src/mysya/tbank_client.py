@@ -31,9 +31,26 @@ class TimeframeConfig:
 
 TIMEFRAME_CONFIG: dict[str, TimeframeConfig] = {
     "D": TimeframeConfig(CandleInterval.CANDLE_INTERVAL_DAY, chunk_days=365, target_candles=200, max_lookback_days=400),
-    "W": TimeframeConfig(CandleInterval.CANDLE_INTERVAL_WEEK, chunk_days=700, target_candles=150, max_lookback_days=1500),
+    "W": TimeframeConfig(CandleInterval.CANDLE_INTERVAL_WEEK, chunk_days=700, target_candles=220, max_lookback_days=1600),
     "1h": TimeframeConfig(CandleInterval.CANDLE_INTERVAL_HOUR, chunk_days=7, target_candles=200, max_lookback_days=60),
 }
+
+
+def _pick_tradable(instruments, ticker_upper: str):
+    """Pick the best instrument among all sharing `ticker_upper`.
+
+    T-Bank returns several instruments per ticker (OTC/foreign duplicates
+    with class codes like 37M/BEB/SPEQ that have no real trading history),
+    plus the actual exchange-listed one. Prefer the one flagged as tradable
+    via the API — falls back to the first match if none are flagged, so an
+    unknown/delisted ticker still surfaces a real instrument instead of
+    silently returning nothing.
+    """
+    matches = [i for i in instruments if i.ticker.upper() == ticker_upper]
+    if not matches:
+        return None
+    tradable = [i for i in matches if i.api_trade_available_flag]
+    return tradable[0] if tradable else matches[0]
 
 
 class InstrumentNotFoundError(Exception):
@@ -103,40 +120,40 @@ class TBankClient:
             self._client.instruments.shares(instrument_status=InstrumentStatus.INSTRUMENT_STATUS_ALL),
             timeout=REQUEST_TIMEOUT,
         )
-        for share in shares_resp.instruments:
-            if share.ticker.upper() == ticker_upper:
-                return InstrumentInfo(
-                    figi=share.figi,
-                    uid=share.uid,
-                    ticker=share.ticker,
-                    name=share.name,
-                    lot=share.lot,
-                    currency=share.currency,
-                    instrument_type="share",
-                )
+        share = _pick_tradable(shares_resp.instruments, ticker_upper)
+        if share is not None:
+            return InstrumentInfo(
+                figi=share.figi,
+                uid=share.uid,
+                ticker=share.ticker,
+                name=share.name,
+                lot=share.lot,
+                currency=share.currency,
+                instrument_type="share",
+            )
 
         bonds_resp = await asyncio.wait_for(
             self._client.instruments.bonds(instrument_status=InstrumentStatus.INSTRUMENT_STATUS_ALL),
             timeout=REQUEST_TIMEOUT,
         )
-        for bond in bonds_resp.instruments:
-            if bond.ticker.upper() == ticker_upper:
-                return InstrumentInfo(
-                    figi=bond.figi,
-                    uid=bond.uid,
-                    ticker=bond.ticker,
-                    name=bond.name,
-                    lot=bond.lot,
-                    currency=bond.currency,
-                    instrument_type="bond",
-                    nominal=money_to_float(bond.nominal),
-                    maturity_date=bond.maturity_date,
-                    coupon_quantity_per_year=bond.coupon_quantity_per_year,
-                )
+        bond = _pick_tradable(bonds_resp.instruments, ticker_upper)
+        if bond is not None:
+            return InstrumentInfo(
+                figi=bond.figi,
+                uid=bond.uid,
+                ticker=bond.ticker,
+                name=bond.name,
+                lot=bond.lot,
+                currency=bond.currency,
+                instrument_type="bond",
+                nominal=money_to_float(bond.nominal),
+                maturity_date=bond.maturity_date,
+                coupon_quantity_per_year=bond.coupon_quantity_per_year,
+            )
 
         raise InstrumentNotFoundError(ticker)
 
-    async def get_candles_df(self, figi: str, timeframe: Timeframe) -> pd.DataFrame:
+    async def get_candles_df(self, figi: str, timeframe: Timeframe, display: str | None = None) -> pd.DataFrame:
         cfg = TIMEFRAME_CONFIG[timeframe]
         now = datetime.now(timezone.utc)
         lookback_start = now - timedelta(days=cfg.max_lookback_days)
@@ -162,7 +179,7 @@ class TBankClient:
             await asyncio.sleep(0.2)
 
         if not candles:
-            raise NoTradingDataError(figi)
+            raise NoTradingDataError(display or figi)
 
         rows = [
             {

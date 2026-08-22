@@ -6,9 +6,17 @@ from mysya.tbank_client import (
     TIMEFRAME_CONFIG,
     InstrumentNotFoundError,
     NoTradingDataError,
+    _pick_tradable,
     money_to_float,
     quotation_to_float,
 )
+
+
+class FakeInstrument:
+    def __init__(self, ticker: str, figi: str, api_trade_available_flag: bool):
+        self.ticker = ticker
+        self.figi = figi
+        self.api_trade_available_flag = api_trade_available_flag
 
 
 class TestQuotationToFloat:
@@ -40,6 +48,37 @@ class TestTimeframeConfig:
         # EMA200 needs enough history — spec requires at least 120-200 candles
         for cfg in TIMEFRAME_CONFIG.values():
             assert cfg.target_candles >= 120
+
+
+class TestPickTradable:
+    def test_prefers_tradable_instrument_among_duplicates(self):
+        # T-Bank returns multiple instruments per ticker (OTC/foreign
+        # duplicates with no real trading history) alongside the real
+        # exchange-listed one — must not just grab the first match.
+        instruments = [
+            FakeInstrument("SBER", "TCS019029540", api_trade_available_flag=False),
+            FakeInstrument("SBER", "TCS704730N88", api_trade_available_flag=False),
+            FakeInstrument("SBER", "BBG004730N88", api_trade_available_flag=True),
+            FakeInstrument("SBER", "TCS109029540", api_trade_available_flag=False),
+        ]
+        picked = _pick_tradable(instruments, "SBER")
+        assert picked.figi == "BBG004730N88"
+
+    def test_falls_back_to_first_match_when_none_tradable(self):
+        instruments = [
+            FakeInstrument("XYZ", "FIGI1", api_trade_available_flag=False),
+            FakeInstrument("XYZ", "FIGI2", api_trade_available_flag=False),
+        ]
+        picked = _pick_tradable(instruments, "XYZ")
+        assert picked.figi == "FIGI1"
+
+    def test_returns_none_when_no_ticker_match(self):
+        instruments = [FakeInstrument("SBER", "FIGI1", api_trade_available_flag=True)]
+        assert _pick_tradable(instruments, "GAZP") is None
+
+    def test_ticker_match_is_case_insensitive(self):
+        instruments = [FakeInstrument("SBER", "FIGI1", api_trade_available_flag=True)]
+        assert _pick_tradable(instruments, "sber".upper()) is not None
 
 
 class TestErrors:

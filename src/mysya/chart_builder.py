@@ -13,13 +13,28 @@ def build_chart(df: pd.DataFrame, title: str) -> bytes:
         columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
     )[["Open", "High", "Low", "Close", "Volume"]]
 
+    def line(column: str, **kwargs) -> "mpf.make_addplot | None":
+        # A too-short history leaves long-window indicators (e.g. EMA200) fully
+        # NaN; mplfinance's y-axis autoscale (np.nanmax) crashes on an all-NaN
+        # series, so drop it from the plot instead of trying to render nothing.
+        series = df[column]
+        if series.isna().all():
+            return None
+        return mpf.make_addplot(series, **kwargs)
+
     addplots = [
-        mpf.make_addplot(df["ema_20"], color="#2196F3", width=0.9, label="EMA20"),
-        mpf.make_addplot(df["ema_50"], color="#FF9800", width=0.9, label="EMA50"),
-        mpf.make_addplot(df["ema_200"], color="#9C27B0", width=0.9, label="EMA200"),
-        mpf.make_addplot(df["bb_upper"], color="gray", width=0.6, linestyle="--"),
-        mpf.make_addplot(df["bb_lower"], color="gray", width=0.6, linestyle="--"),
-        mpf.make_addplot(df["rsi"], panel=1, color="#00BCD4", ylabel="RSI"),
+        p
+        for p in (
+            line("ema_20", color="#2196F3", width=0.9, label="EMA20"),
+            line("ema_50", color="#FF9800", width=0.9, label="EMA50"),
+            line("ema_200", color="#9C27B0", width=0.9, label="EMA200"),
+            line("bb_upper", color="gray", width=0.6, linestyle="--"),
+            line("bb_lower", color="gray", width=0.6, linestyle="--"),
+            line("rsi", panel=1, color="#00BCD4", ylabel="RSI"),
+        )
+        if p is not None
+    ]
+    addplots += [
         mpf.make_addplot([30] * len(df), panel=1, color="red", linestyle=":", width=0.6),
         mpf.make_addplot([70] * len(df), panel=1, color="red", linestyle=":", width=0.6),
     ]

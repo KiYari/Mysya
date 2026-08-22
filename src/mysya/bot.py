@@ -1,21 +1,16 @@
-import asyncio
 import logging
 
 from aiogram import Router
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, Message
-from t_tech.invest.exceptions import AioRequestError
 
-from .analyzer import AnalysisResult, analyze_instrument
-from .chart_builder import build_chart
+from .analyzer import AnalysisResult
 from .config import Settings
-from .tbank_client import InstrumentNotFoundError, NoTradingDataError, TBankClient
+from .service import AnalysisError, normalize_timeframe, run_analysis
 
 logger = logging.getLogger(__name__)
 router = Router()
-
-TIMEFRAMES = {"D", "W", "1H"}
 
 HELP_TEXT = (
     "*Технический анализ акций и облигаций*\n\n"
@@ -24,7 +19,8 @@ HELP_TEXT = (
     "`/analyze SBER`\n"
     "`/analyze SBER 1h`\n"
     "`/analyze SU26238RMFS4 W`\n\n"
-    "Таймфрейм по умолчанию — D (день). Работает и с акциями, и с облигациями."
+    "Таймфрейм по умолчанию — D (день). Работает и с акциями, и с облигациями.\n\n"
+    "Тот же анализ доступен через веб-интерфейс — см. WEB_HOST/WEB_PORT в .env."
 )
 
 
@@ -43,41 +39,18 @@ async def cmd_analyze(message: Message, command: CommandObject, settings: Settin
         return
 
     ticker = args[0].upper()
-    timeframe_raw = args[1].upper() if len(args) > 1 else "D"
-    if timeframe_raw not in TIMEFRAMES:
-        await message.answer("Таймфрейм должен быть `D`, `W` или `1h`.", parse_mode=ParseMode.MARKDOWN)
+    timeframe_raw = args[1] if len(args) > 1 else "D"
+    try:
+        timeframe = normalize_timeframe(timeframe_raw)
+    except AnalysisError as exc:
+        await message.answer(str(exc))
         return
-    timeframe = "1h" if timeframe_raw == "1H" else timeframe_raw
 
     status_msg = await message.answer(f"Анализирую {ticker}...", parse_mode=None)
 
     try:
-        async with TBankClient(settings.tbank_token) as client:
-            instrument = await client.find_instrument(ticker)
-            df = await client.get_candles_df(instrument.figi, timeframe)
-
-            bond_coupons = None
-            if instrument.instrument_type == "bond":
-                bond_coupons = await client.get_bond_coupons(instrument.figi)
-
-        result = analyze_instrument(df, instrument, timeframe, bond_coupons)
-        chart_bytes = await asyncio.to_thread(
-            build_chart, result.df, f"{instrument.name} ({timeframe})"
-        )
-    except InstrumentNotFoundError as exc:
-        await status_msg.edit_text(str(exc))
-        return
-    except NoTradingDataError as exc:
-        await status_msg.edit_text(str(exc))
-        return
-    except asyncio.TimeoutError:
-        await status_msg.edit_text("T-Bank API не отвечает, попробуйте позже.")
-        return
-    except AioRequestError:
-        logger.exception("T-Bank API error for %s", ticker)
-        await status_msg.edit_text("Ошибка T-Bank API. Проверьте токен или попробуйте позже.")
-        return
-    except ValueError as exc:
+        result, chart_bytes = await run_analysis(settings, ticker, timeframe)
+    except AnalysisError as exc:
         await status_msg.edit_text(str(exc))
         return
     except Exception:
@@ -86,7 +59,7 @@ async def cmd_analyze(message: Message, command: CommandObject, settings: Settin
         return
 
     caption = _format_result(result)
-    photo = BufferedInputFile(chart_bytes, filename=f"{instrument.ticker}_{timeframe}.png")
+    photo = BufferedInputFile(chart_bytes, filename=f"{result.instrument.ticker}_{timeframe}.png")
     await message.answer_photo(photo=photo, caption=caption, parse_mode=ParseMode.MARKDOWN)
     await status_msg.delete()
 
