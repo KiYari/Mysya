@@ -1,31 +1,51 @@
 <!--
-  Scenario grid partial — expects a Jinja2 context variable `scenario`.
+  Ensemble scenario grid partial — expects a Jinja2 context variable `scenario`.
 
-  `scenario` is `None` before any analysis has produced multi-horizon
-  targets; the whole partial renders nothing in that case. Once populated,
-  the shape is:
+  `scenario` is `None` before any analysis has produced ensemble targets; the
+  whole partial renders nothing in that case. Once populated:
 
     scenario.ticker            -> str
     scenario.instrument_name   -> str
     scenario.currency          -> str  (e.g. "rub")
-    scenario.targets           -> list of exactly 5 items, each with:
-        .horizon          -> str, e.g. "1_day"
-        .horizon_label    -> str, Russian, e.g. "1 день (скальпинг)"
-        .action           -> one of: "Покупать", "Продавать",
-                              "Покупать в лонг", "Продавать в шорт",
-                              "Вне рынка", "Ожидание подтверждения"
-        .entry             -> float
-        .stop_loss         -> float | None
-        .take_profit       -> float | None
-        .risk_reward       -> float | None
-        .rationale         -> str (Russian, can be long — tooltip only)
+    scenario.horizons          -> list of exactly 3 items, each with:
+        .horizon           -> "short_term" | "medium_term" | "long_term"
+        .horizon_label     -> str, Russian, e.g. "Краткосрок (1-7 дней)"
+        .action            -> one of: "Покупать", "Продавать",
+                               "Покупать в лонг", "Продавать в шорт",
+                               "Вне рынка", "Ожидание подтверждения"
+        .entry              -> float
+        .stop_loss          -> float | None
+        .take_profit        -> float | None
+        .risk_reward        -> float | None
+        .probability_pct    -> float, 0-100
+        .is_most_probable   -> bool
+        .explanation        -> str (Russian, only set on the most-probable horizon)
+        .probability_summary  -> str (Russian, always set — used inside the probability modal)
+        .probability_formula  -> str (Russian, the weighted-average arithmetic spelled out)
+        .consensus_formula    -> str (Russian, how Entry/SL/TP were averaged across models)
         .risk.risk_level        -> "Низкий" | "Умеренный" | "Высокий"
         .risk.max_drawdown_pct  -> float
-        .risk.win_rate_pct      -> float
         .risk.invalidation      -> str (Russian, tooltip only)
+        .algorithms         -> list of 4 per-model rows, each with:
+            .name             -> str, Russian model name
+            .action           -> str
+            .entry            -> float
+            .stop_loss        -> float | None
+            .take_profit      -> float | None
+            .risk_reward      -> float | None
+            .probability_pct  -> float
+            .trigger          -> str (Russian, key trigger)
+            .inputs           -> list of (label, value) string pairs
+            .formula          -> str (Russian, the exact arithmetic used)
+        .probability_breakdown -> list of 4 rows, each with:
+            .name                    -> str, Russian model name
+            .weight_pct              -> float
+            .model_probability_pct   -> float
+            .contribution_pp         -> float (weight × model probability)
+            .agrees                  -> bool (agrees with the consensus direction)
 
   Whoever wires up the real route/backend should pass `scenario=None` by
-  default and populate it after the multi-horizon engine runs.
+  default and populate it after the ensemble engine runs.
 -->
 {% macro action_badge_class(action) -%}
 {%- if action in ["Покупать", "Покупать в лонг"] -%}verdict-buy
@@ -34,10 +54,14 @@
 {%- endif -%}
 {%- endmacro %}
 
+{% macro fmt_price(value, currency) -%}
+{%- if value is not none -%}{{ "%.2f"|format(value) }} {{ currency|upper }}{%- else -%}—{%- endif -%}
+{%- endmacro %}
+
 <div class="card" id="scenario-skeleton" hidden aria-hidden="true">
   <div class="skel skel-sub" style="width: 40%;"></div>
   <div class="scenario-grid">
-    {% for _ in range(5) %}
+    {% for _ in range(3) %}
     <div class="card scenario-card">
       <div class="skel skel-sub" style="width: 60%;"></div>
       <div class="skel skel-badge"></div>
@@ -54,58 +78,197 @@
 
 {% if scenario %}
 <div id="scenario-result">
-  <div class="section-title">Сценарии по горизонтам — {{ scenario.instrument_name }} ({{ scenario.ticker }})</div>
+  <div class="section-title">Ансамбль сценариев — {{ scenario.instrument_name }} ({{ scenario.ticker }})</div>
   <div class="scenario-grid">
-    {% for t in scenario.targets %}
-    <div class="card scenario-card">
+    {% for h in scenario.horizons %}
+    <div class="card scenario-card{% if h.is_most_probable %} scenario-card-highlight{% endif %}">
+      {% if h.is_most_probable %}
+      <div class="scenario-highlight-badge">★ Наиболее вероятный сценарий</div>
+      {% endif %}
+
       <div class="scenario-card-header">
-        <div class="scenario-horizon">{{ t.horizon_label }}</div>
+        <div class="scenario-horizon">{{ h.horizon_label }}</div>
         <div class="tooltip-wrap">
-          <button type="button" class="tooltip-btn" aria-describedby="scenario-tip-{{ loop.index }}" aria-expanded="false" aria-label="Подробности по сценарию {{ t.horizon_label }}">?</button>
+          <button type="button" class="tooltip-btn" aria-describedby="scenario-tip-{{ loop.index }}" aria-expanded="false" aria-label="Риск-аналитика по сценарию {{ h.horizon_label }}">?</button>
           <div class="tooltip-panel" id="scenario-tip-{{ loop.index }}" role="tooltip">
-            <p>{{ t.rationale }}</p>
             <div class="tooltip-risk">
               <div>
                 <span class="label">Риск</span>
-                <span class="value">{{ t.risk.risk_level }}</span>
+                <span class="value">{{ h.risk.risk_level }}</span>
               </div>
               <div>
                 <span class="label">Просадка</span>
-                <span class="value">{{ "%.2f"|format(t.risk.max_drawdown_pct) }}%</span>
+                <span class="value">{{ "%.2f"|format(h.risk.max_drawdown_pct) }}%</span>
               </div>
               <div>
-                <span class="label">Win-rate</span>
-                <span class="value">{{ "%.2f"|format(t.risk.win_rate_pct) }}%</span>
+                <span class="label">Вероятность</span>
+                <span class="value">{{ "%.0f"|format(h.probability_pct) }}%</span>
               </div>
               <div class="tooltip-invalidation">
                 <span class="label">Инвалидация</span>
-                <span class="value">{{ t.risk.invalidation }}</span>
+                <span class="value">{{ h.risk.invalidation }}</span>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <span class="badge {{ action_badge_class(t.action) }}">{{ t.action }}</span>
+      <span class="badge {{ action_badge_class(h.action) }}">{{ h.action }}</span>
+
+      <button type="button" class="scenario-probability-pill" data-modal-open="probability-modal-{{ loop.index }}" aria-haspopup="dialog">
+        Вероятность: <strong>{{ "%.0f"|format(h.probability_pct) }}%</strong>
+        <span class="scenario-probability-hint">Нажмите, чтобы увидеть расчёт</span>
+      </button>
 
       <div class="metrics scenario-metrics">
         <div class="metric">
           <div class="label">Entry</div>
-          <div class="value">{{ "%.2f"|format(t.entry) }} {{ scenario.currency|upper }}</div>
+          <div class="value">{{ fmt_price(h.entry, scenario.currency) }}</div>
         </div>
         <div class="metric">
           <div class="label">Stop-Loss</div>
-          <div class="value">{% if t.stop_loss is not none %}{{ "%.2f"|format(t.stop_loss) }} {{ scenario.currency|upper }}{% else %}—{% endif %}</div>
+          <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}</div>
         </div>
         <div class="metric">
           <div class="label">Take-Profit</div>
-          <div class="value">{% if t.take_profit is not none %}{{ "%.2f"|format(t.take_profit) }} {{ scenario.currency|upper }}{% else %}—{% endif %}</div>
+          <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}</div>
         </div>
         <div class="metric">
           <div class="label">R/R</div>
-          <div class="value">{% if t.risk_reward is not none %}1:{{ "%.1f"|format(t.risk_reward) }}{% else %}—{% endif %}</div>
+          <div class="value">{% if h.risk_reward is not none %}1:{{ "%.1f"|format(h.risk_reward) }}{% else %}—{% endif %}</div>
         </div>
       </div>
+
+      {% if h.is_most_probable and h.explanation %}
+      <div class="scenario-explanation">{{ h.explanation }}</div>
+      {% endif %}
+
+      <button type="button" class="scenario-compare-trigger" data-modal-open="compare-modal-{{ loop.index }}">
+        Сравнение алгоритмов
+      </button>
+
+      <dialog class="scenario-modal" id="compare-modal-{{ loop.index }}" aria-labelledby="compare-modal-title-{{ loop.index }}">
+        <div class="scenario-modal-inner">
+          <div class="scenario-modal-header">
+            <div>
+              <h3 id="compare-modal-title-{{ loop.index }}">Сравнение алгоритмов — {{ h.horizon_label }}</h3>
+              <div class="scenario-modal-subtitle">
+                {{ scenario.instrument_name }} ({{ scenario.ticker }}) · база {{ fmt_price(h.entry, scenario.currency) }} ·
+                консенсус: <span class="badge {{ action_badge_class(h.action) }}">{{ h.action }}</span>
+              </div>
+            </div>
+            <button type="button" class="scenario-modal-close" data-modal-close aria-label="Закрыть">✕</button>
+          </div>
+          <div class="scenario-modal-body">
+            {% for algo in h.algorithms %}
+            <div class="scenario-algo-block">
+              <div class="scenario-algo-block-header">
+                <span class="scenario-algo-name">{{ algo.name }}</span>
+                <span class="badge {{ action_badge_class(algo.action) }}">{{ algo.action }}</span>
+              </div>
+              <div class="scenario-algo-inputs">
+                {% for label, value in algo.inputs %}
+                <div><span class="label">{{ label }}</span><span class="value">{{ value }}</span></div>
+                {% endfor %}
+              </div>
+              <div class="scenario-algo-formula">{{ algo.formula }}</div>
+              <div class="metrics scenario-metrics">
+                <div class="metric">
+                  <div class="label">Entry</div>
+                  <div class="value">{{ fmt_price(algo.entry, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Stop-Loss</div>
+                  <div class="value">{{ fmt_price(algo.stop_loss, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Take-Profit</div>
+                  <div class="value">{{ fmt_price(algo.take_profit, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">R/R</div>
+                  <div class="value">{% if algo.risk_reward is not none %}1:{{ "%.1f"|format(algo.risk_reward) }}{% else %}—{% endif %}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Вероятность</div>
+                  <div class="value">{{ "%.0f"|format(algo.probability_pct) }}%</div>
+                </div>
+              </div>
+            </div>
+            {% endfor %}
+
+            <div class="scenario-ensemble-summary">
+              <div class="scenario-ensemble-summary-title">Консенсус (среднее по согласным моделям)</div>
+              <div class="scenario-algo-formula">{{ h.consensus_formula }}</div>
+              <div class="metrics scenario-metrics">
+                <div class="metric">
+                  <div class="label">Entry</div>
+                  <div class="value">{{ fmt_price(h.entry, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Stop-Loss</div>
+                  <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Take-Profit</div>
+                  <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">R/R</div>
+                  <div class="value">{% if h.risk_reward is not none %}1:{{ "%.1f"|format(h.risk_reward) }}{% else %}—{% endif %}</div>
+                </div>
+                <div class="metric">
+                  <div class="label">Вероятность</div>
+                  <div class="value">{{ "%.0f"|format(h.probability_pct) }}%</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog class="scenario-modal" id="probability-modal-{{ loop.index }}" aria-labelledby="probability-modal-title-{{ loop.index }}">
+        <div class="scenario-modal-inner">
+          <div class="scenario-modal-header">
+            <div>
+              <h3 id="probability-modal-title-{{ loop.index }}">Расчёт вероятности — {{ h.horizon_label }}</h3>
+              <div class="scenario-modal-subtitle">Итоговая вероятность: <strong>{{ "%.0f"|format(h.probability_pct) }}%</strong></div>
+            </div>
+            <button type="button" class="scenario-modal-close" data-modal-close aria-label="Закрыть">✕</button>
+          </div>
+          <div class="scenario-modal-body">
+            <div class="scenario-compare-table-wrap">
+              <table class="scenario-compare-table">
+                <thead>
+                  <tr>
+                    <th>Модель</th>
+                    <th>Вес</th>
+                    <th>Вероятность модели</th>
+                    <th>Вклад</th>
+                    <th>Согласие с консенсусом</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for factor in h.probability_breakdown %}
+                  <tr>
+                    <td>{{ factor.name }}</td>
+                    <td>{{ "%.0f"|format(factor.weight_pct) }}%</td>
+                    <td>{{ "%.0f"|format(factor.model_probability_pct) }}%</td>
+                    <td>+{{ "%.1f"|format(factor.contribution_pp) }}пп</td>
+                    <td>{% if factor.agrees %}✓ Да{% else %}— Нет{% endif %}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            <div class="scenario-algo-formula scenario-probability-formula">{{ h.probability_formula }}</div>
+            <div class="scenario-ensemble-summary">
+              <div class="scenario-ensemble-summary-title">Итог</div>
+              <p>{{ h.probability_summary }}</p>
+            </div>
+          </div>
+        </div>
+      </dialog>
     </div>
     {% endfor %}
   </div>

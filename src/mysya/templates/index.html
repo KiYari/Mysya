@@ -25,7 +25,7 @@
     font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     line-height: 1.5;
   }
-  .wrap { max-width: 780px; margin: 0 auto; padding: 24px 16px 64px; }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 24px 16px 64px; }
   header { margin-bottom: 24px; }
   header h1 { font-size: 1.6rem; margin: 0 0 4px; }
   header p { margin: 0; color: var(--text-dim); font-size: 0.95rem; }
@@ -173,9 +173,15 @@
   /* --- scenario grid --- */
   .scenario-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 12px;
+    grid-template-columns: 1fr;
+    gap: 16px;
     margin: 8px 0 20px;
+  }
+  @media (min-width: 640px) {
+    .scenario-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (min-width: 1024px) {
+    .scenario-grid { grid-template-columns: repeat(3, 1fr); gap: 20px; }
   }
   .scenario-card { margin-bottom: 0; }
   .scenario-card-header {
@@ -261,6 +267,188 @@
 
   @media (max-width: 480px) {
     .tooltip-panel { right: auto; left: 0; }
+  }
+
+  .scenario-card-highlight {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(33, 150, 243, 0.15);
+  }
+  .scenario-highlight-badge {
+    display: inline-block;
+    background: rgba(33, 150, 243, 0.18);
+    color: var(--accent);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 3px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  .scenario-explanation {
+    margin-top: 14px;
+    padding: 10px 12px;
+    background: rgba(33, 150, 243, 0.08);
+    border: 1px solid rgba(33, 150, 243, 0.25);
+    border-radius: 8px;
+    font-size: 0.82rem;
+    color: var(--text-dim);
+  }
+
+  /* clickable probability pill */
+  .scenario-probability-pill {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: var(--bg);
+    border: 1px dashed var(--panel-border);
+    border-radius: 8px;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 8px 10px;
+    margin-top: 10px;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  }
+  .scenario-probability-pill strong { color: var(--text); }
+  .scenario-probability-pill:hover, .scenario-probability-pill:focus-visible {
+    border-color: var(--accent);
+    background: rgba(33, 150, 243, 0.08);
+    transform: scale(1.02);
+  }
+  .scenario-probability-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .scenario-probability-hint {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--accent);
+    margin-top: 2px;
+  }
+
+  .scenario-compare-trigger {
+    display: inline-block;
+    margin-top: 14px;
+    background: transparent;
+    border: 1px solid var(--panel-border);
+    color: var(--accent);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 8px 14px;
+    min-height: auto;
+    border-radius: 8px;
+  }
+  .scenario-compare-trigger:hover, .scenario-compare-trigger:focus-visible {
+    background: rgba(33, 150, 243, 0.12);
+  }
+
+  /* --- modals --- */
+  dialog.scenario-modal {
+    padding: 0;
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    background: var(--panel);
+    color: var(--text);
+    width: min(720px, 92vw);
+    max-height: 85vh;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  }
+  dialog.scenario-modal::backdrop {
+    background: rgba(6, 8, 14, 0.65);
+  }
+  @keyframes scenario-modal-pop {
+    from { opacity: 0; transform: scale(0.96) translateY(6px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+  }
+  @keyframes scenario-modal-backdrop-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  dialog.scenario-modal[open] { animation: scenario-modal-pop 0.16s ease; }
+  dialog.scenario-modal[open]::backdrop { animation: scenario-modal-backdrop-fade 0.16s ease; }
+  @media (prefers-reduced-motion: reduce) {
+    dialog.scenario-modal[open], dialog.scenario-modal[open]::backdrop { animation: none; }
+  }
+
+  .scenario-modal-inner { display: flex; flex-direction: column; max-height: 85vh; }
+  .scenario-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--panel-border);
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+    z-index: 1;
+  }
+  .scenario-modal-header h3 { margin: 0 0 4px; font-size: 1.05rem; }
+  .scenario-modal-subtitle { color: var(--text-dim); font-size: 0.82rem; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .scenario-modal-close {
+    flex: 0 0 auto;
+    width: 30px;
+    height: 30px;
+    min-height: auto;
+    padding: 0;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    color: var(--text-dim);
+  }
+  .scenario-modal-close:hover, .scenario-modal-close:focus-visible { color: var(--text); border-color: var(--accent); }
+  .scenario-modal-body { padding: 16px 20px 24px; overflow-y: auto; }
+
+  .scenario-algo-block {
+    padding: 14px 0;
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .scenario-algo-block:first-child { padding-top: 0; }
+  .scenario-algo-block-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .scenario-algo-name { font-weight: 600; }
+  .scenario-algo-inputs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 4px 12px;
+    font-size: 0.8rem;
+    margin-bottom: 8px;
+  }
+  .scenario-algo-inputs > div { display: flex; justify-content: space-between; gap: 8px; }
+  .scenario-algo-inputs .label { color: var(--text-dim); }
+  .scenario-algo-inputs .value { color: var(--text); font-weight: 600; text-align: right; }
+  .scenario-algo-formula {
+    font-size: 0.78rem;
+    color: var(--text-dim);
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .scenario-ensemble-summary {
+    margin-top: 14px;
+    padding: 14px;
+    background: rgba(33, 150, 243, 0.06);
+    border: 1px solid rgba(33, 150, 243, 0.2);
+    border-radius: 8px;
+  }
+  .scenario-ensemble-summary-title { font-weight: 700; font-size: 0.85rem; margin-bottom: 8px; }
+  .scenario-ensemble-summary p { margin: 0; font-size: 0.85rem; color: var(--text-dim); }
+  .scenario-probability-formula { margin-top: 12px; }
+
+  .scenario-compare-table-wrap { overflow-x: auto; }
+  .scenario-compare-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; white-space: nowrap; }
+  .scenario-compare-table th, .scenario-compare-table td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--panel-border);
+    color: var(--text-dim);
+  }
+  .scenario-compare-table th { color: var(--text); font-weight: 600; }
+
+  @media (max-width: 640px) {
+    dialog.scenario-modal { width: 100vw; max-width: 100vw; max-height: 100vh; height: 100vh; border-radius: 0; }
+    .scenario-modal-inner { max-height: 100vh; }
   }
 </style>
 </head>
@@ -492,6 +680,32 @@
     document.addEventListener("click", closeAllTooltips);
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") closeAllTooltips();
+    });
+  })();
+
+  (function () {
+    document.querySelectorAll("[data-modal-open]").forEach(function (trigger) {
+      trigger.addEventListener("click", function () {
+        var dialog = document.getElementById(trigger.dataset.modalOpen);
+        if (!dialog) return;
+        dialog.showModal();
+        document.body.style.overflow = "hidden";
+      });
+    });
+
+    document.querySelectorAll("dialog.scenario-modal").forEach(function (dialog) {
+      dialog.querySelectorAll("[data-modal-close]").forEach(function (btn) {
+        btn.addEventListener("click", function () { dialog.close(); });
+      });
+      // Esc and .close() both fire the native `close` event, so a single
+      // listener restores body scroll for every close path (X button,
+      // backdrop click, or Escape) without duplicating the cleanup.
+      dialog.addEventListener("click", function (e) {
+        if (e.target === dialog) dialog.close();
+      });
+      dialog.addEventListener("close", function () {
+        document.body.style.overflow = "";
+      });
     });
   })();
 </script>

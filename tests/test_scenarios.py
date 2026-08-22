@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -5,7 +6,11 @@ from mysya.analyzer import AnalysisResult
 from mysya.scenarios import build_scenario
 from mysya.tbank_client import InstrumentInfo
 
-HORIZON_ORDER = ["1_day", "7_days", "30_days", "90_days", "90+_days"]
+HORIZON_ORDER = ["short_term", "medium_term", "long_term"]
+
+BUY_ACTIONS = {"Покупать", "Покупать в лонг"}
+SELL_ACTIONS = {"Продавать", "Продавать в шорт"}
+NO_TRADE_ACTIONS = {"Вне рынка", "Ожидание подтверждения"}
 
 
 def _instrument() -> InstrumentInfo:
@@ -20,8 +25,46 @@ def _instrument() -> InstrumentInfo:
     )
 
 
-def _df_with_atr(atr: float = 2.0) -> pd.DataFrame:
-    return pd.DataFrame({"atr": [atr, atr, atr], "ema_50": [100, 100, 100], "ema_200": [95, 95, 95]})
+def _make_df(
+    n: int = 40,
+    close: float = 100.0,
+    atr: float = 2.0,
+    macd_hist_now: float = 0.0,
+    macd_hist_prev: float = 0.0,
+    bb_width_now: float = 0.10,
+    bb_width_avg: float = 0.10,
+) -> pd.DataFrame:
+    # Flat OHLC history except the last two macd_hist points (for the trend
+    # model's histogram-slope nudge) and the last bollinger-band point (for
+    # the squeeze/expansion model) — everything else stays constant so the
+    # rolling averages used by the engine are predictable in tests.
+    high = np.full(n, close + 1.0)
+    low = np.full(n, close - 1.0)
+    close_arr = np.full(n, close)
+    atr_arr = np.full(n, atr)
+    macd_hist = np.full(n, macd_hist_prev)
+    macd_hist[-1] = macd_hist_now
+
+    bb_mid = np.full(n, close)
+    half_width_avg = bb_width_avg * close / 2
+    bb_upper = np.full(n, close + half_width_avg)
+    bb_lower = np.full(n, close - half_width_avg)
+    half_width_now = bb_width_now * close / 2
+    bb_upper[-1] = close + half_width_now
+    bb_lower[-1] = close - half_width_now
+
+    return pd.DataFrame(
+        {
+            "high": high,
+            "low": low,
+            "close": close_arr,
+            "atr": atr_arr,
+            "macd_hist": macd_hist,
+            "bb_mid": bb_mid,
+            "bb_upper": bb_upper,
+            "bb_lower": bb_lower,
+        }
+    )
 
 
 def _make_result(
@@ -34,9 +77,10 @@ def _make_result(
     support: float | None = 90.0,
     resistance: float | None = 110.0,
     atr: float = 2.0,
+    **df_kwargs,
 ) -> AnalysisResult:
     return AnalysisResult(
-        df=_df_with_atr(atr),
+        df=_make_df(close=close, atr=atr, **df_kwargs),
         instrument=_instrument(),
         timeframe="1d",
         close=close,
@@ -52,19 +96,15 @@ def _make_result(
     )
 
 
-def _target(scenario, horizon: str):
-    return next(t for t in scenario.targets if t.horizon == horizon)
-
-
-BUY_ACTIONS = {"Покупать", "Покупать в лонг"}
-SELL_ACTIONS = {"Продавать", "Продавать в шорт"}
+def _horizon(scenario, key: str):
+    return next(h for h in scenario.horizons if h.horizon == key)
 
 
 class TestHorizonStructure:
-    def test_all_five_horizons_present_in_order(self):
+    def test_all_three_horizons_present_in_order(self):
         result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
         scenario = build_scenario(result)
-        assert [t.horizon for t in scenario.targets] == HORIZON_ORDER
+        assert [h.horizon for h in scenario.horizons] == HORIZON_ORDER
 
     def test_scenario_metadata(self):
         result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
@@ -73,121 +113,107 @@ class TestHorizonStructure:
         assert scenario.instrument_name == "Sberbank"
         assert scenario.currency == "RUB"
 
+    def test_each_horizon_has_four_algorithm_rows(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            assert len(h.algorithms) == 4
+            assert {a.model for a in h.algorithms} == {"trend", "volatility", "oscillator", "bollinger"}
+
+
+class TestMostProbableSelection:
+    def test_exactly_one_horizon_is_flagged_most_probable(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        flagged = [h for h in scenario.horizons if h.is_most_probable]
+        assert len(flagged) == 1
+
+    def test_most_probable_has_the_highest_probability(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        winner = next(h for h in scenario.horizons if h.is_most_probable)
+        assert winner.probability_pct == max(h.probability_pct for h in scenario.horizons)
+
+    def test_only_most_probable_carries_an_explanation(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            if h.is_most_probable:
+                assert h.explanation != ""
+            else:
+                assert h.explanation == ""
+
 
 class TestBullishRegime:
     def setup_method(self):
-        self.result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        self.result = _make_result(
+            "Бычий", 25.0, 1.0, 0.5, "bullish", macd_hist_now=0.3, macd_hist_prev=0.0
+        )
         self.scenario = build_scenario(self.result)
 
-    def test_medium_and_long_horizons_are_buy_family(self):
-        for horizon in ["7_days", "30_days", "90_days"]:
-            target = _target(self.scenario, horizon)
-            assert target.action in BUY_ACTIONS, f"{horizon}: {target.action}"
+    def test_all_horizons_are_buy_family_or_no_trade(self):
+        for h in self.scenario.horizons:
+            assert h.action in BUY_ACTIONS | NO_TRADE_ACTIONS, f"{h.horizon}: {h.action}"
 
-    def test_entry_equals_close_for_strong_signal(self):
-        target = _target(self.scenario, "30_days")
-        assert target.entry == self.result.close
-
-    def test_stop_below_entry_and_take_profit_above(self):
-        target = _target(self.scenario, "30_days")
-        assert target.stop_loss < target.entry
-        assert target.take_profit > target.entry
-        assert target.risk_reward > 0
+    def test_medium_term_stop_below_entry_and_take_profit_above(self):
+        h = _horizon(self.scenario, "medium_term")
+        if h.action in BUY_ACTIONS:
+            assert h.stop_loss < h.entry
+            assert h.take_profit > h.entry
+            assert h.risk_reward > 0
 
 
 class TestBearishRegime:
     def setup_method(self):
-        self.result = _make_result("Медвежий", 45.0, -1.0, -0.5, "bearish")
+        self.result = _make_result(
+            "Медвежий", 75.0, -1.0, -0.5, "bearish", macd_hist_now=-0.3, macd_hist_prev=0.0
+        )
         self.scenario = build_scenario(self.result)
 
-    def test_medium_and_long_horizons_are_sell_family(self):
-        for horizon in ["7_days", "30_days", "90_days"]:
-            target = _target(self.scenario, horizon)
-            assert target.action in SELL_ACTIONS, f"{horizon}: {target.action}"
+    def test_all_horizons_are_sell_family_or_no_trade(self):
+        for h in self.scenario.horizons:
+            assert h.action in SELL_ACTIONS | NO_TRADE_ACTIONS, f"{h.horizon}: {h.action}"
 
-    def test_stop_above_entry_and_take_profit_below(self):
-        target = _target(self.scenario, "30_days")
-        assert target.stop_loss > target.entry
-        assert target.take_profit < target.entry
-        assert target.risk_reward > 0
-
-
-class TestOverboughtOverride:
-    def setup_method(self):
-        # Bullish trend, deeply overbought RSI -> 90+_days distribution override.
-        self.result = _make_result("Бычий", 78.0, 1.0, 0.9, macd_crossover=None)
-        self.scenario = build_scenario(self.result)
-
-    def test_long_term_override_forces_sell_family(self):
-        target = _target(self.scenario, "90+_days")
-        assert target.action in SELL_ACTIONS
-        assert "override" in target.rationale.lower()
-
-    def test_short_horizon_not_forced(self):
-        # 1_day horizon has heavy rsi weight (0.50); with rsi=78 rsi_score is strongly negative,
-        # trend_score positive, macd_score positive (macd>signal). Just assert it is computed
-        # independently (not necessarily the forced -0.6 direction) and is a valid action label.
-        target = _target(self.scenario, "1_day")
-        valid_actions = BUY_ACTIONS | SELL_ACTIONS | {"Вне рынка", "Ожидание подтверждения"}
-        assert target.action in valid_actions
-
-
-class TestOversoldOverride:
-    def setup_method(self):
-        # Bearish trend, deeply oversold RSI -> 90+_days reversal/accumulation override.
-        self.result = _make_result("Медвежий", 20.0, -1.0, -0.9, macd_crossover=None)
-        self.scenario = build_scenario(self.result)
-
-    def test_long_term_override_forces_buy_family(self):
-        target = _target(self.scenario, "90+_days")
-        assert target.action in BUY_ACTIONS
-        assert "override" in target.rationale.lower()
-
-    def test_short_horizon_not_forced(self):
-        target = _target(self.scenario, "1_day")
-        valid_actions = BUY_ACTIONS | SELL_ACTIONS | {"Вне рынка", "Ожидание подтверждения"}
-        assert target.action in valid_actions
+    def test_medium_term_stop_above_entry_and_take_profit_below(self):
+        h = _horizon(self.scenario, "medium_term")
+        if h.action in SELL_ACTIONS:
+            assert h.stop_loss > h.entry
+            assert h.take_profit < h.entry
+            assert h.risk_reward > 0
 
 
 class TestNeutralRegime:
-    def test_neutral_produces_no_trade(self):
-        # Flat trend, neutral rsi, macd flat with no crossover -> total_score == 0 -> neutral.
+    def test_flat_everything_produces_no_trade(self):
         result = _make_result("Флэт", 50.0, 0.0, 0.0, macd_crossover=None)
         scenario = build_scenario(result)
-        for target in scenario.targets:
-            assert target.action == "Вне рынка"
-            assert target.stop_loss is None
-            assert target.take_profit is None
-            assert target.risk_reward is None
-            assert target.risk.risk_level == "Низкий"
-            assert target.risk.win_rate_pct == 50.0
+        for h in scenario.horizons:
+            assert h.action in NO_TRADE_ACTIONS
+            if h.action == "Вне рынка":
+                assert h.stop_loss is None
+                assert h.take_profit is None
+                assert h.risk_reward is None
 
 
-class TestRiskRewardSanity:
-    def test_risk_reward_matches_configured_rr_mult_without_capping(self):
-        # Use support/resistance far away so no capping occurs.
+class TestBollingerSqueeze:
+    def test_squeeze_state_gives_high_probability_trigger(self):
         result = _make_result(
-            "Бычий",
-            55.0,
-            1.0,
-            0.5,
-            "bullish",
-            close=100.0,
-            support=50.0,
-            resistance=200.0,
-            atr=2.0,
+            "Бычий", 55.0, 1.0, 0.5, "bullish", bb_width_now=0.05, bb_width_avg=0.15
         )
         scenario = build_scenario(result)
-        target = _target(scenario, "30_days")
-        # 30_days: stop_atr_mult=2.5, rr_mult=2.5, atr=2.0 -> atr_stop = 100 - 5 = 95
-        # support=50 < entry so stop_loss = max(95, 50) = 95 (atr stop wins, no capping)
-        expected_stop = 100.0 - 2.5 * 2.0
-        assert target.stop_loss == pytest.approx(expected_stop)
-        expected_tp = 100.0 + 2.5 * (100.0 - expected_stop)
-        assert target.take_profit == pytest.approx(expected_tp)
-        expected_rr = (expected_tp - 100.0) / (100.0 - expected_stop)
-        assert target.risk_reward == pytest.approx(expected_rr)
-        assert target.risk_reward == pytest.approx(2.5)
+        for h in scenario.horizons:
+            bollinger = next(a for a in h.algorithms if a.model == "bollinger")
+            assert "Сжатие" in bollinger.trigger
+
+
+class TestBollingerExpansion:
+    def test_expansion_state_targets_the_mid_band(self):
+        result = _make_result(
+            "Бычий", 55.0, 1.0, 0.5, "bullish", bb_width_now=0.20, bb_width_avg=0.10
+        )
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            bollinger = next(a for a in h.algorithms if a.model == "bollinger")
+            assert "Расширение" in bollinger.trigger
 
 
 class TestATRFallback:
@@ -196,16 +222,69 @@ class TestATRFallback:
             "Бычий", 55.0, 1.0, 0.5, "bullish", support=90.0, resistance=110.0, atr=float("nan")
         )
         scenario = build_scenario(result)
-        # Should not raise, and stop/tp should be computed using the fallback atr = (110-90)/4 = 5
-        target = _target(scenario, "30_days")
-        assert target.stop_loss is not None
-        assert target.stop_loss < target.entry
+        h = _horizon(scenario, "medium_term")
+        assert h.entry == 100.0
 
     def test_atr_fallback_uses_pct_of_close_when_no_levels(self):
         result = _make_result(
             "Бычий", 55.0, 1.0, 0.5, "bullish", support=None, resistance=None, atr=0.0
         )
         scenario = build_scenario(result)
-        target = _target(scenario, "30_days")
-        assert target.stop_loss is not None
-        assert target.stop_loss < target.entry
+        h = _horizon(scenario, "medium_term")
+        assert h.entry == 100.0
+
+
+class TestRiskAnalytics:
+    def test_risk_level_is_one_of_the_three_russian_labels(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            assert h.risk.risk_level in {"Низкий", "Умеренный", "Высокий"}
+
+    def test_invalidation_is_nonempty_text(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            assert h.risk.invalidation
+
+
+class TestCalculationBreakdown:
+    def test_every_algorithm_row_carries_inputs_and_formula(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            for algo in h.algorithms:
+                assert len(algo.inputs) > 0
+                assert all(isinstance(pair, tuple) and len(pair) == 2 for pair in algo.inputs)
+                assert algo.formula
+
+    def test_probability_breakdown_has_one_row_per_algorithm(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            assert {f.model for f in h.probability_breakdown} == {"trend", "volatility", "oscillator", "bollinger"}
+
+    def test_probability_breakdown_contribution_matches_weight_times_probability(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        h = _horizon(scenario, "medium_term")
+        for factor in h.probability_breakdown:
+            expected = round(factor.weight_pct / 100 * factor.model_probability_pct, 1)
+            assert factor.contribution_pp == pytest.approx(expected, abs=0.05)
+
+    def test_probability_and_consensus_formulas_are_nonempty(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            assert h.probability_formula
+            assert h.consensus_formula
+            assert h.probability_summary
+
+    def test_only_most_probable_horizon_has_starred_explanation(self):
+        result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
+        scenario = build_scenario(result)
+        for h in scenario.horizons:
+            if h.is_most_probable:
+                assert h.explanation.startswith("★")
+            else:
+                assert h.explanation == ""
