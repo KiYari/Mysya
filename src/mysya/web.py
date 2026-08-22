@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from .config import Settings, load_settings
+from .scenarios import build_scenario
 from .service import AnalysisError, normalize_timeframe, run_analysis
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "index.html",
-            {"timeframes": TIMEFRAME_LABELS, "ticker": "", "timeframe": "D"},
+            {"timeframes": TIMEFRAME_LABELS, "ticker": "", "timeframe": "D", "scenario": None},
         )
 
     @app.post("/analyze", response_class=HTMLResponse)
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "timeframes": TIMEFRAME_LABELS,
             "ticker": ticker.strip().upper(),
             "timeframe": timeframe,
+            "scenario": None,
         }
         try:
             normalized_timeframe = normalize_timeframe(timeframe)
@@ -72,6 +74,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ctx["result"] = result
         ctx["verdict_class"] = VERDICT_CLASS.get(result.verdict, "")
         ctx["trend_class"] = TREND_CLASS.get(result.trend, "")
+        try:
+            ctx["scenario"] = build_scenario(result)
+        except Exception:
+            logger.exception("Scenario build failed for %s", result.instrument.ticker)
         return templates.TemplateResponse(request, "index.html", ctx)
 
     return app

@@ -1,3 +1,5 @@
+from conftest import make_ohlc_df
+
 from mysya.analyzer import _compute_indicators
 from mysya.chart_builder import build_chart
 
@@ -11,3 +13,15 @@ def test_build_chart_returns_valid_png(uptrend_df):
     assert isinstance(png_bytes, bytes)
     assert png_bytes.startswith(PNG_MAGIC)
     assert len(png_bytes) > 1000
+
+
+def test_build_chart_handles_all_nan_indicator_column():
+    # A short history (fewer rows than EMA200's window) leaves ema_200
+    # entirely NaN. mplfinance's axis autoscale (np.nanmax) used to crash
+    # on that all-NaN column — see the "W" timeframe fix in tbank_client.py.
+    df = _compute_indicators(make_ohlc_df(n=150))
+    assert df["ema_200"].isna().all()
+
+    png_bytes = build_chart(df, "Short History (W)")
+
+    assert png_bytes.startswith(PNG_MAGIC)

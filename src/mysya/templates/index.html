@@ -169,6 +169,99 @@
   @media (prefers-reduced-motion: reduce) {
     .skel::after { animation: none; }
   }
+
+  /* --- scenario grid --- */
+  .scenario-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    margin: 8px 0 20px;
+  }
+  .scenario-card { margin-bottom: 0; }
+  .scenario-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .scenario-horizon {
+    font-size: 0.78rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    font-weight: 600;
+  }
+  .scenario-metrics { margin: 12px 0 0; }
+
+  .tooltip-wrap { position: relative; display: inline-flex; }
+  .tooltip-btn {
+    width: 22px;
+    height: 22px;
+    min-height: auto;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    color: var(--text-dim);
+    font-size: 0.75rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .tooltip-btn:hover, .tooltip-btn:focus-visible { color: var(--text); border-color: var(--accent); }
+  .tooltip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .tooltip-panel {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 10;
+    width: min(280px, 80vw);
+    margin-top: 8px;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 0.82rem;
+    color: var(--text-dim);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-4px);
+    transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  }
+  .tooltip-panel p { margin: 0 0 10px; color: var(--text); }
+  .tooltip-risk { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+  .tooltip-risk > div { display: flex; flex-direction: column; }
+  .tooltip-invalidation { grid-column: 1 / -1; }
+  .tooltip-risk .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-dim); }
+  .tooltip-risk .value { font-size: 0.85rem; color: var(--text); font-weight: 600; }
+
+  .tooltip-btn:hover + .tooltip-panel,
+  .tooltip-btn:focus + .tooltip-panel,
+  .tooltip-panel:hover,
+  .tooltip-panel.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+  /* Explicit close (click-to-toggle / Escape) must win even while the
+     pointer is still resting on the trigger button — otherwise the
+     hover-based CSS rules above keep the panel visually open. Cleared on
+     mouseleave so normal hover-to-preview keeps working afterwards. */
+  .tooltip-wrap.force-closed .tooltip-panel {
+    opacity: 0 !important;
+    visibility: hidden !important;
+  }
+
+  @media (max-width: 480px) {
+    .tooltip-panel { right: auto; left: 0; }
+  }
 </style>
 </head>
 <body>
@@ -323,6 +416,8 @@
   </div>
   {% endif %}
 
+  {% include "_scenario_grid.html" %}
+
   <footer>
     Тот же анализ доступен в Telegram-боте: <code>/analyze {{ ticker or "SBER" }} {{ timeframe }}</code>
   </footer>
@@ -348,7 +443,57 @@
     if (existingAlert) existingAlert.hidden = true;
 
     document.getElementById("skeleton").hidden = false;
+
+    var existingScenarioResult = document.getElementById("scenario-result");
+    if (existingScenarioResult) existingScenarioResult.hidden = true;
+    var scenarioSkeleton = document.getElementById("scenario-skeleton");
+    if (scenarioSkeleton) scenarioSkeleton.hidden = false;
   });
+
+  (function () {
+    function closeAllTooltips() {
+      document.querySelectorAll(".tooltip-panel.is-visible").forEach(function (panel) {
+        panel.classList.remove("is-visible");
+      });
+      document.querySelectorAll(".tooltip-btn[aria-expanded='true']").forEach(function (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        // The panel is also shown via CSS `:hover`/`:focus` (keyboard/no-JS
+        // fallback) — closing it in JS alone leaves it visually stuck open
+        // for as long as the button keeps focus or the pointer, since a
+        // click doesn't move either away on its own. `force-closed` wins
+        // over those CSS rules until the pointer actually leaves the wrap.
+        btn.blur();
+        var wrap = btn.closest(".tooltip-wrap");
+        if (wrap) wrap.classList.add("force-closed");
+      });
+    }
+
+    document.querySelectorAll(".tooltip-wrap").forEach(function (wrap) {
+      wrap.addEventListener("mouseleave", function () {
+        wrap.classList.remove("force-closed");
+      });
+    });
+
+    document.querySelectorAll(".tooltip-btn").forEach(function (btn) {
+      var panel = document.getElementById(btn.getAttribute("aria-describedby"));
+      if (!panel) return;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var willShow = !panel.classList.contains("is-visible");
+        closeAllTooltips();
+        if (willShow) {
+          btn.closest(".tooltip-wrap").classList.remove("force-closed");
+          panel.classList.add("is-visible");
+          btn.setAttribute("aria-expanded", "true");
+        }
+      });
+    });
+
+    document.addEventListener("click", closeAllTooltips);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") closeAllTooltips();
+    });
+  })();
 </script>
 </body>
 </html>

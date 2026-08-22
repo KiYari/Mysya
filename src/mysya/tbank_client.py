@@ -171,7 +171,7 @@ class TBankClient:
                     ),
                     timeout=REQUEST_TIMEOUT,
                 )
-            except AioRequestError:
+            except (AioRequestError, asyncio.TimeoutError):
                 break
             candles = list(response.candles) + candles
             chunk_to = chunk_from

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 
 import uvicorn
@@ -49,7 +50,18 @@ async def main() -> None:
     else:
         logger.warning("TELEGRAM_BOT_TOKEN не задан — работает только веб-интерфейс")
 
-    await asyncio.gather(*tasks)
+    # FIRST_EXCEPTION (not gather()) so one task dying doesn't just abandon
+    # the other mid-run when asyncio.run() tears down the loop.
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    for task in pending:
+        task.cancel()
+    for task in pending:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    for task in done:
+        exc = task.exception()
+        if exc is not None:
+            raise exc
 
 
 def run() -> None:

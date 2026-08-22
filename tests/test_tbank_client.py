@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from t_tech.invest import Quotation
 from t_tech.invest.schemas import MoneyValue
@@ -6,6 +8,7 @@ from mysya.tbank_client import (
     TIMEFRAME_CONFIG,
     InstrumentNotFoundError,
     NoTradingDataError,
+    TBankClient,
     _pick_tradable,
     money_to_float,
     quotation_to_float,
@@ -45,9 +48,11 @@ class TestTimeframeConfig:
         assert set(TIMEFRAME_CONFIG.keys()) == {"D", "W", "1h"}
 
     def test_target_candles_meet_minimum_for_indicators(self):
-        # EMA200 needs enough history — spec requires at least 120-200 candles
+        # analyzer.py computes EMA200 — a timeframe that keeps fewer candles
+        # than that leaves EMA200 all-NaN (crashes chart rendering; see
+        # test_chart_builder's all-NaN-column test for the offline repro).
         for cfg in TIMEFRAME_CONFIG.values():
-            assert cfg.target_candles >= 120
+            assert cfg.target_candles >= 200
 
 
 class TestPickTradable:
@@ -79,6 +84,43 @@ class TestPickTradable:
     def test_ticker_match_is_case_insensitive(self):
         instruments = [FakeInstrument("SBER", "FIGI1", api_trade_available_flag=True)]
         assert _pick_tradable(instruments, "sber".upper()) is not None
+
+
+class FakeBondCouponsResponse:
+    def __init__(self, events):
+        self.events = events
+
+
+class FakeInstrumentsService:
+    def __init__(self):
+        self.calls = []
+
+    async def get_bond_coupons(self, *, figi, from_, to, instrument_id=""):
+        # Signature deliberately matches the real (keyword-only) SDK method —
+        # a `request=SomeRequest(...)` call shape raises TypeError here, same
+        # as it did against the real SDK.
+        self.calls.append({"figi": figi, "from_": from_, "to": to})
+        return FakeBondCouponsResponse(events=[])
+
+
+class FakeSdkClient:
+    def __init__(self):
+        self.instruments = FakeInstrumentsService()
+
+
+class TestGetBondCoupons:
+    def test_calls_sdk_with_matching_keyword_signature(self):
+        # Regression test: get_bond_coupons() used to call the SDK with
+        # `request=GetBondCouponsRequest(...)`, but the installed SDK takes
+        # figi/from_/to as direct keyword args. That raised an uncaught
+        # TypeError in production despite the mocked test suite passing.
+        client = TBankClient(token="fake-token")
+        client._client = FakeSdkClient()
+
+        coupons = asyncio.run(client.get_bond_coupons("BBG011FJ4HS6"))
+
+        assert coupons == []
+        assert client._client.instruments.calls[0]["figi"] == "BBG011FJ4HS6"
 
 
 class TestErrors:
