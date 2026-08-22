@@ -64,6 +64,12 @@
 {%- if value is not none -%}{{ "%.2f"|format(value) }} {{ currency|upper }}{%- else -%}—{%- endif -%}
 {%- endmacro %}
 
+{% macro fmt_pct(value, entry) -%}
+{%- if value is not none and entry -%}
+{{ "%+.2f"|format((value - entry) / entry * 100) }}%
+{%- endif -%}
+{%- endmacro %}
+
 <div class="card" id="scenario-skeleton" hidden aria-hidden="true">
   <div class="skel skel-sub" style="width: 40%;"></div>
   <div class="scenario-grid">
@@ -132,12 +138,12 @@
           <div class="value">{{ fmt_price(h.entry, scenario.currency) }}</div>
         </div>
         <div class="metric">
-          <div class="label">Stop-Loss</div>
-          <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}</div>
+          <div class="label">🔴 Stop-Loss</div>
+          <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}{% if h.stop_loss is not none %} <span class="metric-pct metric-pct-neg">({{ fmt_pct(h.stop_loss, h.entry) }})</span>{% endif %}</div>
         </div>
         <div class="metric">
-          <div class="label">Take-Profit</div>
-          <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}</div>
+          <div class="label">🟢 Take-Profit</div>
+          <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}{% if h.take_profit is not none %} <span class="metric-pct metric-pct-pos">({{ fmt_pct(h.take_profit, h.entry) }})</span>{% endif %}</div>
         </div>
         <div class="metric">
           <div class="label">R/R</div>
@@ -184,12 +190,12 @@
                   <div class="value">{{ fmt_price(algo.entry, scenario.currency) }}</div>
                 </div>
                 <div class="metric">
-                  <div class="label">Stop-Loss</div>
-                  <div class="value">{{ fmt_price(algo.stop_loss, scenario.currency) }}</div>
+                  <div class="label">🔴 Stop-Loss</div>
+                  <div class="value">{{ fmt_price(algo.stop_loss, scenario.currency) }}{% if algo.stop_loss is not none %} <span class="metric-pct metric-pct-neg">({{ fmt_pct(algo.stop_loss, algo.entry) }})</span>{% endif %}</div>
                 </div>
                 <div class="metric">
-                  <div class="label">Take-Profit</div>
-                  <div class="value">{{ fmt_price(algo.take_profit, scenario.currency) }}</div>
+                  <div class="label">🟢 Take-Profit</div>
+                  <div class="value">{{ fmt_price(algo.take_profit, scenario.currency) }}{% if algo.take_profit is not none %} <span class="metric-pct metric-pct-pos">({{ fmt_pct(algo.take_profit, algo.entry) }})</span>{% endif %}</div>
                 </div>
                 <div class="metric">
                   <div class="label">R/R</div>
@@ -212,12 +218,12 @@
                   <div class="value">{{ fmt_price(h.entry, scenario.currency) }}</div>
                 </div>
                 <div class="metric">
-                  <div class="label">Stop-Loss</div>
-                  <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}</div>
+                  <div class="label">🔴 Stop-Loss</div>
+                  <div class="value">{{ fmt_price(h.stop_loss, scenario.currency) }}{% if h.stop_loss is not none %} <span class="metric-pct metric-pct-neg">({{ fmt_pct(h.stop_loss, h.entry) }})</span>{% endif %}</div>
                 </div>
                 <div class="metric">
-                  <div class="label">Take-Profit</div>
-                  <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}</div>
+                  <div class="label">🟢 Take-Profit</div>
+                  <div class="value">{{ fmt_price(h.take_profit, scenario.currency) }}{% if h.take_profit is not none %} <span class="metric-pct metric-pct-pos">({{ fmt_pct(h.take_profit, h.entry) }})</span>{% endif %}</div>
                 </div>
                 <div class="metric">
                   <div class="label">R/R</div>

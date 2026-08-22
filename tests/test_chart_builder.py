@@ -1,7 +1,8 @@
 from conftest import make_ohlc_df
 
-from mysya.analyzer import _compute_indicators
-from mysya.chart_builder import build_chart
+from mysya.analyzer import TradeLevels, _compute_indicators
+from mysya.chart_builder import build_chart, build_forecast_chart
+from mysya.forecaster import build_forecast
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -23,5 +24,36 @@ def test_build_chart_handles_all_nan_indicator_column():
     assert df["ema_200"].isna().all()
 
     png_bytes = build_chart(df, "Short History (W)")
+
+    assert png_bytes.startswith(PNG_MAGIC)
+
+
+def test_build_chart_renders_with_trade_levels_annotated(uptrend_df):
+    df = _compute_indicators(uptrend_df)
+    levels = TradeLevels(entry=df["close"].iloc[-1], stop_loss=df["close"].iloc[-1] * 0.95, take_profit=df["close"].iloc[-1] * 1.1, risk_reward=2.0)
+
+    png_bytes = build_chart(df, "Test Share (D)", trade_levels=levels)
+
+    assert png_bytes.startswith(PNG_MAGIC)
+
+
+def test_build_forecast_chart_returns_valid_png(uptrend_df):
+    df = _compute_indicators(uptrend_df)
+    forecast = build_forecast(df, horizon_days=7, support=None, resistance=None)
+
+    png_bytes = build_forecast_chart(df, forecast, zoom_bars=30, title="Test Share — прогноз на 7 дн.")
+
+    assert png_bytes.startswith(PNG_MAGIC)
+    assert len(png_bytes) > 1000
+
+
+def test_build_forecast_chart_with_trade_levels_overlay(uptrend_df):
+    df = _compute_indicators(uptrend_df)
+    forecast = build_forecast(df, horizon_days=30, support=None, resistance=None)
+    levels = TradeLevels(entry=df["close"].iloc[-1], stop_loss=df["close"].iloc[-1] * 0.95, take_profit=df["close"].iloc[-1] * 1.1, risk_reward=2.0)
+
+    png_bytes = build_forecast_chart(
+        df, forecast, zoom_bars=60, title="Test Share — прогноз на 30 дн.", trade_levels=levels
+    )
 
     assert png_bytes.startswith(PNG_MAGIC)

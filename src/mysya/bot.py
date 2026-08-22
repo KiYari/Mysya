@@ -1,13 +1,20 @@
 import logging
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from .analyzer import AnalysisResult
 from .config import Settings
-from .service import AnalysisError, normalize_timeframe, run_analysis
+from .forecaster import Forecast, ForecastError
+from .service import AnalysisError, normalize_timeframe, run_analysis, run_forecast
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -60,8 +67,60 @@ async def cmd_analyze(message: Message, command: CommandObject, settings: Settin
 
     caption = _format_result(result)
     photo = BufferedInputFile(chart_bytes, filename=f"{result.instrument.ticker}_{timeframe}.png")
-    await message.answer_photo(photo=photo, caption=caption, parse_mode=ParseMode.MARKDOWN)
+    await message.answer_photo(
+        photo=photo, caption=caption, parse_mode=ParseMode.MARKDOWN,
+        reply_markup=_forecast_keyboard(result.instrument.ticker),
+    )
     await status_msg.delete()
+
+
+def _forecast_keyboard(ticker: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⏱️ Краткосрочный прогноз (7Д)", callback_data=f"forecast:{ticker}:7d")],
+            [InlineKeyboardButton(text="📅 Среднесрочный прогноз (30Д)", callback_data=f"forecast:{ticker}:30d")],
+        ]
+    )
+
+
+@router.callback_query(F.data.startswith("forecast:"))
+async def cb_forecast(callback: CallbackQuery, settings: Settings) -> None:
+    _, ticker, horizon_raw = callback.data.split(":")
+    horizon_days = 7 if horizon_raw == "7d" else 30
+
+    await callback.answer("Строю прогноз...")
+    if callback.message is None:
+        return
+    status_msg = await callback.message.answer(f"Строю прогноз для {ticker}...", parse_mode=None)
+
+    try:
+        forecast, chart_bytes = await run_forecast(settings, ticker, horizon_days)
+    except (AnalysisError, ForecastError) as exc:
+        await status_msg.edit_text(str(exc))
+        return
+    except Exception:
+        logger.exception("Forecast failed for %s (%sd)", ticker, horizon_days)
+        await status_msg.edit_text("Произошла непредвиденная ошибка при построении прогноза.")
+        return
+
+    caption = _format_forecast(ticker, horizon_days, forecast)
+    photo = BufferedInputFile(chart_bytes, filename=f"{ticker}_forecast_{horizon_days}d.png")
+    await callback.message.answer_photo(photo=photo, caption=caption, parse_mode=ParseMode.MARKDOWN)
+    await status_msg.delete()
+
+
+def _format_forecast(ticker: str, horizon_days: int, forecast: Forecast) -> str:
+    label = "7 дней" if horizon_days == 7 else "30 дней"
+    return "\n".join(
+        [
+            f"*Прогноз {ticker}* — {label}",
+            f"Медиана на конец периода: `{forecast.median[-1]:.2f}`",
+            f"80% интервал: `{forecast.lower_80[-1]:.2f} — {forecast.upper_80[-1]:.2f}`",
+            f"95% интервал: `{forecast.lower_95[-1]:.2f} — {forecast.upper_95[-1]:.2f}`",
+            "",
+            "_Статистический прогноз (ARIMA), не является инвестиционной рекомендацией._",
+        ]
+    )
 
 
 def _format_result(result: AnalysisResult) -> str:
@@ -98,10 +157,12 @@ def _format_result(result: AnalysisResult) -> str:
 
     if result.trade_levels:
         tl = result.trade_levels
+        sl_pct = (tl.stop_loss - tl.entry) / tl.entry * 100
+        tp_pct = (tl.take_profit - tl.entry) / tl.entry * 100
         lines.append("")
         lines.append(f"Entry: `{tl.entry:.2f}`")
-        lines.append(f"Stop-Loss: `{tl.stop_loss:.2f}`")
-        lines.append(f"Take-Profit: `{tl.take_profit:.2f}`")
+        lines.append(f"🔴 Stop-Loss: `{tl.stop_loss:.2f}` ({sl_pct:+.2f}%)")
+        lines.append(f"🟢 Take-Profit: `{tl.take_profit:.2f}` ({tp_pct:+.2f}%)")
         lines.append(f"R/R: `1:{tl.risk_reward:.1f}`")
 
     return "\n".join(lines)

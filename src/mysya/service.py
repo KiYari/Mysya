@@ -6,8 +6,9 @@ import pandas as pd
 from t_tech.invest.exceptions import AioRequestError
 
 from .analyzer import AnalysisResult, analyze_instrument
-from .chart_builder import build_chart
+from .chart_builder import build_chart, build_forecast_chart
 from .config import Settings
+from .forecaster import Forecast, build_forecast
 from .tbank_client import InstrumentNotFoundError, NoTradingDataError, TBankClient
 
 TIMEFRAMES = {"D", "W", "1H"}
@@ -56,7 +57,7 @@ async def run_analysis(
 
         result = analyze_instrument(df, instrument, timeframe, bond_coupons)
         chart_bytes = await asyncio.to_thread(
-            build_chart, result.df, f"{instrument.name} ({timeframe})"
+            build_chart, result.df, f"{instrument.name} ({timeframe})", result.trade_levels
         )
     except (InstrumentNotFoundError, NoTradingDataError) as exc:
         raise AnalysisError(str(exc)) from exc
@@ -68,3 +69,28 @@ async def run_analysis(
         raise AnalysisError(str(exc)) from exc
 
     return result, chart_bytes, benchmark_df
+
+
+FORECAST_ZOOM_BARS = {7: 30, 30: 60}
+
+
+async def run_forecast(settings: Settings, ticker: str, horizon_days: int) -> tuple[Forecast, bytes]:
+    """Fetch fresh Daily data for `ticker` and build a price forecast + chart.
+
+    Always uses the D timeframe regardless of what the original /analyze
+    call showed — a 7/30-day-ahead forecast only makes sense against daily
+    bars. Raises `AnalysisError` (fetch/instrument problems, same as
+    run_analysis) or `ForecastError` (not enough history, model didn't fit).
+    """
+    result, _, _ = await run_analysis(settings, ticker, "D")
+    forecast = build_forecast(result.df, horizon_days, result.support, result.resistance)
+    zoom_bars = FORECAST_ZOOM_BARS[horizon_days]
+    chart_bytes = await asyncio.to_thread(
+        build_forecast_chart,
+        result.df,
+        forecast,
+        zoom_bars,
+        f"{result.instrument.name} — прогноз на {horizon_days} дн.",
+        result.trade_levels,
+    )
+    return forecast, chart_bytes

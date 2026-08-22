@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from mysya.analyzer import AnalysisResult
 from mysya.config import Settings
+from mysya.forecaster import Forecast, ForecastError
 from mysya.service import AnalysisError
 from mysya.tbank_client import InstrumentInfo
 from mysya.web import create_app
@@ -96,3 +97,63 @@ def test_analyze_unexpected_error_shows_generic_message(client, monkeypatch):
     resp = client.post("/analyze", data={"ticker": "SBER", "timeframe": "D"})
     assert resp.status_code == 200
     assert "непредвиденная ошибка" in resp.text
+
+
+def _make_forecast(horizon_days: int) -> Forecast:
+    n = horizon_days
+    return Forecast(
+        horizon_days=horizon_days,
+        dates=[pd.Timestamp("2026-01-01") + pd.Timedelta(days=i) for i in range(n)],
+        median=[100.0 + i for i in range(n)],
+        lower_80=[95.0 + i for i in range(n)],
+        upper_80=[105.0 + i for i in range(n)],
+        lower_95=[90.0 + i for i in range(n)],
+        upper_95=[110.0 + i for i in range(n)],
+    )
+
+
+def test_forecast_success_renders_result_and_forecast_section(client, monkeypatch):
+    async def fake_run_analysis(settings, ticker, timeframe):
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
+
+    async def fake_run_forecast(settings, ticker, horizon_days):
+        return _make_forecast(horizon_days), b"\x89PNG\r\n\x1a\nfakeforecastpng"
+
+    monkeypatch.setattr("mysya.web.run_analysis", fake_run_analysis)
+    monkeypatch.setattr("mysya.web.run_forecast", fake_run_forecast)
+
+    resp = client.post("/forecast", data={"ticker": "SBER", "timeframe": "D", "horizon": "7"})
+    assert resp.status_code == 200
+    assert "Сбербанк" in resp.text  # main result card still renders
+    assert "Прогноз на 7 дней" in resp.text
+    assert 'id="forecast-result"' in resp.text
+    assert "не является инвестиционной рекомендацией" in resp.text
+
+
+def test_forecast_error_shows_message_but_keeps_main_result(client, monkeypatch):
+    async def fake_run_analysis(settings, ticker, timeframe):
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
+
+    async def fake_run_forecast(settings, ticker, horizon_days):
+        raise ForecastError("Недостаточно истории для прогноза")
+
+    monkeypatch.setattr("mysya.web.run_analysis", fake_run_analysis)
+    monkeypatch.setattr("mysya.web.run_forecast", fake_run_forecast)
+
+    resp = client.post("/forecast", data={"ticker": "SBER", "timeframe": "D", "horizon": "30"})
+    assert resp.status_code == 200
+    assert "Сбербанк" in resp.text
+    assert "Недостаточно истории" in resp.text
+    assert 'id="forecast-result"' not in resp.text
+
+
+def test_forecast_skips_when_underlying_analysis_fails(client, monkeypatch):
+    async def fake_run_analysis(settings, ticker, timeframe):
+        raise AnalysisError(f"Инструмент «{ticker}» не найден среди акций и облигаций")
+
+    monkeypatch.setattr("mysya.web.run_analysis", fake_run_analysis)
+
+    resp = client.post("/forecast", data={"ticker": "NOPE", "timeframe": "D", "horizon": "7"})
+    assert resp.status_code == 200
+    assert "не найден" in resp.text
+    assert 'id="forecast-result"' not in resp.text

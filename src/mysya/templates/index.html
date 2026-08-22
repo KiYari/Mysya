@@ -122,6 +122,9 @@
   .metric { background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 10px 12px; }
   .metric .label { color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
   .metric .value { font-size: 1.05rem; font-weight: 600; margin-top: 2px; }
+  .metric-pct { font-size: 0.85rem; font-weight: 700; }
+  .metric-pct-neg { color: #ff8a8d; }
+  .metric-pct-pos { color: #4fd88a; }
 
   .reasons { margin: 16px 0 0; padding-left: 20px; color: var(--text-dim); }
   .reasons li { margin-bottom: 4px; }
@@ -437,6 +440,24 @@
   .scenario-intermarket-ok { background: rgba(38, 166, 91, 0.08); border-color: rgba(38, 166, 91, 0.25); }
   .scenario-intermarket-warn { background: rgba(212, 160, 23, 0.08); border-color: rgba(212, 160, 23, 0.3); }
 
+  /* --- forecast --- */
+  .forecast-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .forecast-form { margin: 0; }
+  .forecast-form button {
+    background: transparent;
+    border: 1px solid var(--panel-border);
+    color: var(--text);
+    font-size: 0.88rem;
+    font-weight: 600;
+    padding: 10px 16px;
+    min-height: auto;
+    border-radius: 8px;
+  }
+  .forecast-form button:hover, .forecast-form button:focus-visible { background: rgba(33, 150, 243, 0.12); border-color: var(--accent); }
+  .forecast-disclaimer { color: var(--text-dim); font-size: 0.78rem; margin-top: 10px; }
+  .forecast-bands { margin: 12px 0 0; }
+  .forecast-bands .metric .label { white-space: nowrap; }
+
   .scenario-ensemble-summary {
     margin-top: 14px;
     padding: 14px;
@@ -591,6 +612,8 @@
     {% endif %}
 
     {% if result.trade_levels %}
+    {% set sl_pct = (result.trade_levels.stop_loss - result.trade_levels.entry) / result.trade_levels.entry * 100 %}
+    {% set tp_pct = (result.trade_levels.take_profit - result.trade_levels.entry) / result.trade_levels.entry * 100 %}
     <div class="section-title">Уровни сделки</div>
     <div class="metrics">
       <div class="metric">
@@ -598,12 +621,12 @@
         <div class="value">{{ "%.2f"|format(result.trade_levels.entry) }}</div>
       </div>
       <div class="metric">
-        <div class="label">Stop-Loss</div>
-        <div class="value">{{ "%.2f"|format(result.trade_levels.stop_loss) }}</div>
+        <div class="label">🔴 Stop-Loss</div>
+        <div class="value">{{ "%.2f"|format(result.trade_levels.stop_loss) }} <span class="metric-pct metric-pct-neg">({{ "%+.2f"|format(sl_pct) }}%)</span></div>
       </div>
       <div class="metric">
-        <div class="label">Take-Profit</div>
-        <div class="value">{{ "%.2f"|format(result.trade_levels.take_profit) }}</div>
+        <div class="label">🟢 Take-Profit</div>
+        <div class="value">{{ "%.2f"|format(result.trade_levels.take_profit) }} <span class="metric-pct metric-pct-pos">({{ "%+.2f"|format(tp_pct) }}%)</span></div>
       </div>
       <div class="metric">
         <div class="label">R/R</div>
@@ -613,6 +636,52 @@
     {% endif %}
 
     <img class="chart-img" src="{{ chart_data_uri }}" alt="График {{ result.instrument.ticker }} ({{ result.timeframe }})">
+
+    <div class="forecast-actions">
+      <form method="post" action="/forecast" class="forecast-form">
+        <input type="hidden" name="ticker" value="{{ result.instrument.ticker }}">
+        <input type="hidden" name="timeframe" value="{{ result.timeframe }}">
+        <input type="hidden" name="horizon" value="7">
+        <button type="submit">⏱️ Прогноз на 7 дней</button>
+      </form>
+      <form method="post" action="/forecast" class="forecast-form">
+        <input type="hidden" name="ticker" value="{{ result.instrument.ticker }}">
+        <input type="hidden" name="timeframe" value="{{ result.timeframe }}">
+        <input type="hidden" name="horizon" value="30">
+        <button type="submit">📅 Прогноз на 30 дней</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card" id="forecast-skeleton" hidden aria-hidden="true">
+    <div class="skel skel-title" style="width: 40%;"></div>
+    <div class="skel skel-chart"></div>
+  </div>
+
+  {% if forecast_error %}
+  <div class="alert" role="alert">{{ forecast_error }}</div>
+  {% endif %}
+
+  {% if forecast %}
+  <div class="card" id="forecast-result">
+    <div class="section-title">Прогноз на {{ forecast_horizon }} дней — {{ ticker }}</div>
+    <img class="chart-img" src="{{ forecast_chart_data_uri }}" alt="Прогноз {{ ticker }} на {{ forecast_horizon }} дней">
+    <div class="metrics forecast-bands">
+      <div class="metric">
+        <div class="label">Медиана (конец периода)</div>
+        <div class="value">{{ "%.2f"|format(forecast.median[-1]) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">80% интервал</div>
+        <div class="value">{{ "%.2f"|format(forecast.lower_80[-1]) }} — {{ "%.2f"|format(forecast.upper_80[-1]) }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">95% интервал</div>
+        <div class="value">{{ "%.2f"|format(forecast.lower_95[-1]) }} — {{ "%.2f"|format(forecast.upper_95[-1]) }}</div>
+      </div>
+    </div>
+    <div class="forecast-disclaimer">Статистический прогноз (ARIMA), не является инвестиционной рекомендацией.</div>
   </div>
   {% endif %}
 
@@ -648,6 +717,21 @@
     if (existingScenarioResult) existingScenarioResult.hidden = true;
     var scenarioSkeleton = document.getElementById("scenario-skeleton");
     if (scenarioSkeleton) scenarioSkeleton.hidden = false;
+  });
+
+  document.querySelectorAll(".forecast-form").forEach(function (form) {
+    form.addEventListener("submit", function () {
+      var submitBtn = form.querySelector("button[type=submit]");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Строю прогноз…";
+
+      var existingForecastResult = document.getElementById("forecast-result");
+      if (existingForecastResult) existingForecastResult.hidden = true;
+      var existingForecastAlert = document.querySelector(".alert");
+      if (existingForecastAlert) existingForecastAlert.hidden = true;
+
+      document.getElementById("forecast-skeleton").hidden = false;
+    });
   });
 
   (function () {
