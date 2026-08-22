@@ -58,7 +58,7 @@ def test_index_renders_form(client):
 
 def test_analyze_success_renders_result(client, monkeypatch):
     async def fake_run_analysis(settings, ticker, timeframe):
-        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None, None
 
     monkeypatch.setattr("mysya.web.run_analysis", fake_run_analysis)
 
@@ -114,7 +114,7 @@ def _make_forecast(horizon_days: int) -> Forecast:
 
 def test_forecast_success_renders_result_and_forecast_section(client, monkeypatch):
     async def fake_run_analysis(settings, ticker, timeframe):
-        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None, None
 
     async def fake_run_forecast(settings, ticker, horizon_days):
         return _make_forecast(horizon_days), b"\x89PNG\r\n\x1a\nfakeforecastpng"
@@ -132,7 +132,7 @@ def test_forecast_success_renders_result_and_forecast_section(client, monkeypatc
 
 def test_forecast_error_shows_message_but_keeps_main_result(client, monkeypatch):
     async def fake_run_analysis(settings, ticker, timeframe):
-        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None
+        return make_result(), b"\x89PNG\r\n\x1a\nfakepngdata", None, None
 
     async def fake_run_forecast(settings, ticker, horizon_days):
         raise ForecastError("Недостаточно истории для прогноза")

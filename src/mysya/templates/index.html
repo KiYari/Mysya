@@ -460,6 +460,45 @@
   .forecast-bands { margin: 12px 0 0; }
   .forecast-bands .metric .label { white-space: nowrap; }
 
+  /* --- standalone fundamental card --- */
+  .fund-card .section-title:not(:first-child) { margin-top: 24px; }
+  .fund-header-row { margin-bottom: 14px; }
+  .fund-header-row .badge { font-size: 0.9rem; padding: 6px 14px; }
+
+  .fund-recommendation {
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 8px;
+  }
+  .fund-recommendation-action { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .fund-horizon-label { color: var(--text-dim); font-size: 0.85rem; }
+  .fund-rationale { color: var(--text-dim); font-size: 0.85rem; margin-top: 12px; }
+
+  .fund-metric-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+  .fund-metric, .fund-metric-note {
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .fund-metric-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .fund-metric-name { font-weight: 600; font-size: 0.85rem; }
+  .fund-metric-value { font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .fund-metric-desc { color: var(--text-dim); font-size: 0.78rem; margin-top: 4px; line-height: 1.4; }
+
+  .fund-how-computed { background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 12px 14px; }
+  .fund-how-computed p { margin: 0 0 8px; color: var(--text-dim); font-size: 0.82rem; line-height: 1.5; }
+  .fund-how-computed p:last-child { margin-bottom: 0; }
+  .fund-how-computed code { background: var(--panel); padding: 1px 5px; border-radius: 4px; }
+
+  .fund-disclaimer { color: var(--text-dim); font-size: 0.76rem; margin-top: 12px; line-height: 1.4; }
+
   .scenario-ensemble-summary {
     margin-top: 14px;
     padding: 14px;
@@ -609,7 +648,28 @@
         <div class="value">{{ result.bond_metrics.days_to_maturity }} дн.</div>
       </div>
       {% endif %}
+      {% if result.bond_metrics.ytm_pct is not none %}
+      <div class="metric">
+        <div class="label">YTM (MOEX)</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.ytm_pct) }}%</div>
+      </div>
+      {% endif %}
+      {% if result.bond_metrics.modified_duration_years is not none %}
+      <div class="metric">
+        <div class="label">Дюрация (Macaulay / Modified)</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.macaulay_duration_years) }} / {{ "%.2f"|format(result.bond_metrics.modified_duration_years) }} лет</div>
+      </div>
+      {% endif %}
+      {% if result.bond_metrics.accrued_interest is not none %}
+      <div class="metric">
+        <div class="label">НКД</div>
+        <div class="value">{{ "%.2f"|format(result.bond_metrics.accrued_interest) }} {{ result.instrument.currency|upper }}</div>
+      </div>
+      {% endif %}
     </div>
+    {% if result.bond_metrics.ytm_pct is not none %}
+    <div class="fund-disclaimer">YTM и дюрация — реальные данные MOEX ISS (iss.moex.com), отдельный бесплатный публичный источник от T-Bank API.</div>
+    {% endif %}
     {% endif %}
 
     {% if result.reasons %}
@@ -698,6 +758,8 @@
   {% endif %}
 
   {% include "_scenario_grid.html" %}
+
+  {% include "_fundamental_card.html" %}
 
   <footer>
     Тот же анализ доступен в Telegram-боте: <code>/analyze {{ ticker or "SBER" }} {{ timeframe }}</code>

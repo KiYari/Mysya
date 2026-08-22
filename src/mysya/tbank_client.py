@@ -7,12 +7,19 @@ import pandas as pd
 from t_tech.invest import (
     AsyncClient,
     CandleInterval,
+    GetAssetFundamentalsRequest,
     HistoricCandle,
     InstrumentStatus,
     Quotation,
 )
 from t_tech.invest.exceptions import AioRequestError
-from t_tech.invest.schemas import MoneyValue
+from t_tech.invest.schemas import (
+    ConsensusForecastsItem,
+    GetConsensusForecastsRequest,
+    MoneyValue,
+    Page,
+    StatisticResponse,
+)
 
 REQUEST_TIMEOUT = 15.0
 
@@ -95,6 +102,7 @@ class InstrumentInfo:
     nominal: float | None = None
     maturity_date: datetime | None = None
     coupon_quantity_per_year: int | None = None
+    asset_uid: str | None = None
 
 
 @dataclass
@@ -136,6 +144,7 @@ class TBankClient:
                 lot=share.lot,
                 currency=share.currency,
                 instrument_type="share",
+                asset_uid=share.asset_uid or None,
             )
 
         bonds_resp = await asyncio.wait_for(
@@ -250,3 +259,39 @@ class TBankClient:
             )
             for c in response.events
         ]
+
+    async def get_asset_fundamentals(self, asset_uid: str) -> StatisticResponse | None:
+        """Raw T-Bank fundamentals (P/E, ROE, debt ratios, ...) for one asset.
+
+        Returns None on any failure — fundamentals are supplementary
+        context, never required for the main technical analysis to succeed.
+        """
+        try:
+            response = await asyncio.wait_for(
+                self._client.instruments.get_asset_fundamentals(
+                    GetAssetFundamentalsRequest(assets=[asset_uid])
+                ),
+                timeout=REQUEST_TIMEOUT,
+            )
+        except (AioRequestError, asyncio.TimeoutError):
+            return None
+        return response.fundamentals[0] if response.fundamentals else None
+
+    async def get_consensus_forecast(self, asset_uid: str) -> ConsensusForecastsItem | None:
+        """Analyst consensus (target price, buy/hold/sell counts) for one asset.
+
+        The API has no per-asset filter — it's paged over the whole
+        ~130-item covered-universe (verified live), so one large page
+        covers everything in a single call. Returns None on any failure or
+        if this asset simply isn't covered by analysts.
+        """
+        try:
+            response = await asyncio.wait_for(
+                self._client.instruments.get_consensus_forecasts(
+                    GetConsensusForecastsRequest(paging=Page(limit=1000, page_number=0))
+                ),
+                timeout=REQUEST_TIMEOUT,
+            )
+        except (AioRequestError, asyncio.TimeoutError):
+            return None
+        return next((item for item in response.items if item.asset_uid == asset_uid), None)

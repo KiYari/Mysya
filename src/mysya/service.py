@@ -1,6 +1,7 @@
 """Shared analysis pipeline used by both the Telegram bot and the web UI."""
 
 import asyncio
+import logging
 
 import pandas as pd
 from t_tech.invest.exceptions import AioRequestError
@@ -9,13 +10,30 @@ from .analyzer import AnalysisResult, analyze_instrument
 from .chart_builder import build_chart, build_forecast_chart
 from .config import Settings
 from .forecaster import Forecast, build_forecast
-from .tbank_client import InstrumentNotFoundError, NoTradingDataError, TBankClient
+from .fundamentals import (
+    FundamentalContext,
+    FundamentalReport,
+    build_report,
+    from_consensus_item,
+    from_statistic,
+    has_usable_data,
+)
+from .moex_client import MoexClient
+from .tbank_client import InstrumentInfo, InstrumentNotFoundError, NoTradingDataError, TBankClient
+
+logger = logging.getLogger(__name__)
 
 TIMEFRAMES = {"D", "W", "1H"}
 
 
 class AnalysisError(Exception):
     """User-facing analysis failure with a ready-to-display message."""
+
+
+class FundamentalsUnavailableError(Exception):
+    """Fundamentals genuinely don't exist for this ticker (not a share, or
+    T-Bank has no coverage) — distinct from a transient fetch failure, so
+    callers can message the user differently."""
 
 
 def normalize_timeframe(raw: str) -> str:
@@ -25,18 +43,58 @@ def normalize_timeframe(raw: str) -> str:
     return "1h" if timeframe_raw == "1H" else timeframe_raw
 
 
+async def _fetch_fundamental_context(client: TBankClient, instrument: InstrumentInfo) -> FundamentalContext | None:
+    """Best-effort fundamentals + analyst consensus for the ensemble's
+    fundamental model — shares only, `None` on any failure or missing
+    coverage. Never raises; a fundamentals hiccup must never fail the main
+    analysis."""
+    if instrument.instrument_type != "share" or not instrument.asset_uid:
+        return None
+    stat = await client.get_asset_fundamentals(instrument.asset_uid)
+    metrics = from_statistic(stat) if stat is not None else None
+    if metrics is not None and not has_usable_data(metrics):
+        metrics = None
+    consensus_item = await client.get_consensus_forecast(instrument.asset_uid)
+    consensus = from_consensus_item(consensus_item) if consensus_item is not None else None
+    if metrics is None and consensus is None:
+        return None
+    return FundamentalContext(metrics=metrics, consensus=consensus)
+
+
+async def _enrich_bond_metrics_from_moex(result: AnalysisResult) -> None:
+    """Fill in real YTM/duration/ACI from MOEX ISS (a separate free public
+    source — see mysya.moex_client) — T-Bank's own API has no bond
+    analytics at all, only raw candles/coupons. Mutates `result.bond_metrics`
+    in place; a MOEX hiccup must never fail the main bond analysis, so this
+    silently leaves the new fields at their None default on any failure."""
+    if result.bond_metrics is None:
+        return
+    try:
+        async with MoexClient() as moex:
+            view = await moex.get_bond_analytics(result.instrument.ticker)
+    except Exception:
+        logger.exception("MOEX ISS bond enrichment failed for %s", result.instrument.ticker)
+        return
+    if view is None:
+        return
+    result.bond_metrics.ytm_pct = view.ytm_pct
+    result.bond_metrics.macaulay_duration_years = view.macaulay_duration_years
+    result.bond_metrics.modified_duration_years = view.modified_duration_years
+    result.bond_metrics.accrued_interest = view.accrued_interest
+
+
 async def run_analysis(
     settings: Settings, ticker: str, timeframe: str
-) -> tuple[AnalysisResult, bytes, pd.DataFrame | None]:
+) -> tuple[AnalysisResult, bytes, pd.DataFrame | None, FundamentalContext | None]:
     """Fetch data for `ticker`, analyze it, and render its chart.
 
     Raises `AnalysisError` with a Russian, user-facing message on any
     recoverable failure (unknown ticker, no trading data, API timeout/error).
 
     The third return value is IMOEX candles for the scenario engine's
-    intermarket filter — only fetched for shares (index membership is
-    meaningless for bonds), and `None` if unavailable; a benchmark hiccup
-    must never fail the main analysis.
+    intermarket filter; the fourth is real fundamentals + analyst consensus
+    for its fundamental model. Both are share-only and `None` if unavailable
+    — a benchmark/fundamentals hiccup must never fail the main analysis.
     """
     ticker = ticker.strip().upper()
     if not ticker:
@@ -52,10 +110,14 @@ async def run_analysis(
                 bond_coupons = await client.get_bond_coupons(instrument.figi)
 
             benchmark_df = None
+            fundamentals_ctx = None
             if instrument.instrument_type == "share":
                 benchmark_df = await client.get_benchmark_df(timeframe)
+                fundamentals_ctx = await _fetch_fundamental_context(client, instrument)
 
         result = analyze_instrument(df, instrument, timeframe, bond_coupons)
+        if result.bond_metrics is not None:
+            await _enrich_bond_metrics_from_moex(result)
         chart_bytes = await asyncio.to_thread(
             build_chart, result.df, f"{instrument.name} ({timeframe})", result.trade_levels
         )
@@ -68,7 +130,7 @@ async def run_analysis(
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
 
-    return result, chart_bytes, benchmark_df
+    return result, chart_bytes, benchmark_df, fundamentals_ctx
 
 
 FORECAST_ZOOM_BARS = {7: 30, 30: 60}
@@ -82,7 +144,7 @@ async def run_forecast(settings: Settings, ticker: str, horizon_days: int) -> tu
     bars. Raises `AnalysisError` (fetch/instrument problems, same as
     run_analysis) or `ForecastError` (not enough history, model didn't fit).
     """
-    result, _, _ = await run_analysis(settings, ticker, "D")
+    result, _, _, _ = await run_analysis(settings, ticker, "D")
     forecast = build_forecast(result.df, horizon_days, result.support, result.resistance)
     zoom_bars = FORECAST_ZOOM_BARS[horizon_days]
     chart_bytes = await asyncio.to_thread(
@@ -94,3 +156,26 @@ async def run_forecast(settings: Settings, ticker: str, horizon_days: int) -> tu
         result.trade_levels,
     )
     return forecast, chart_bytes
+
+
+async def run_fundamentals(settings: Settings, ticker: str) -> tuple[AnalysisResult, FundamentalReport]:
+    """Fetch fresh Daily data + T-Bank's fundamentals/consensus snapshot for
+    `ticker` and combine them with the technical verdict.
+
+    Raises `AnalysisError` for fetch/instrument problems (same as
+    run_analysis) or `FundamentalsUnavailableError` when this specific
+    ticker just doesn't have fundamentals — a bond, or a share T-Bank
+    doesn't cover. Reuses run_analysis's own fundamentals fetch rather than
+    hitting the API a second time.
+    """
+    result, _, _, fundamentals_ctx = await run_analysis(settings, ticker, "D")
+    if result.instrument.instrument_type != "share":
+        raise FundamentalsUnavailableError("Фундаментальный анализ доступен только для акций.")
+    if fundamentals_ctx is None or fundamentals_ctx.metrics is None:
+        raise FundamentalsUnavailableError(f"T-Bank не предоставляет фундаментальные данные по «{ticker}».")
+
+    report = build_report(fundamentals_ctx.metrics, result.verdict, fundamentals_ctx.consensus)
+    if report is None:
+        raise FundamentalsUnavailableError(f"T-Bank не предоставляет фундаментальные данные по «{ticker}».")
+
+    return result, report

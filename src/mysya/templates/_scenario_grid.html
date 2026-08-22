@@ -28,7 +28,7 @@
         .risk.risk_level        -> "Низкий" | "Умеренный" | "Высокий"
         .risk.max_drawdown_pct  -> float
         .risk.invalidation      -> str (Russian, tooltip only)
-        .algorithms         -> list of 6 per-model rows, each with:
+        .algorithms         -> list of 7 per-model rows, each with:
             .name             -> str, Russian model name
             .action           -> str
             .entry            -> float
@@ -39,7 +39,7 @@
             .trigger          -> str (Russian, key trigger)
             .inputs           -> list of (label, value) string pairs
             .formula          -> str (Russian, the exact arithmetic used)
-        .probability_breakdown -> list of 6 rows, each with:
+        .probability_breakdown -> list of 7 rows, each with:
             .name                    -> str, Russian model name
             .weight_pct              -> float
             .model_probability_pct   -> float

@@ -29,6 +29,14 @@ class BondMetrics:
     discount_pct: float
     current_yield: float | None
     days_to_maturity: int | None
+    # Real exchange-computed analytics from MOEX ISS (iss.moex.com) — not
+    # derivable from T-Bank's own candle/coupon data. `None` when MOEX has
+    # no data for this bond or the lookup failed; a hiccup there must never
+    # block the rest of the bond analysis.
+    ytm_pct: float | None = None
+    macaulay_duration_years: float | None = None
+    modified_duration_years: float | None = None
+    accrued_interest: float | None = None
 
 
 @dataclass

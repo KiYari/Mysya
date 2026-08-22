@@ -1,8 +1,9 @@
 import pandas as pd
 
 from mysya.analyzer import AnalysisResult, BondMetrics, TradeLevels
-from mysya.bot import _forecast_keyboard, _format_forecast, _format_result
+from mysya.bot import _analysis_keyboard, _format_fund_detail, _format_fundamentals, _format_forecast, _format_result
 from mysya.forecaster import Forecast
+from mysya.fundamentals import FundamentalMetrics, FundamentalReport, HealthScore
 from mysya.tbank_client import InstrumentInfo
 
 
@@ -81,11 +82,21 @@ def test_format_result_includes_bond_metrics():
     assert "9.20" in text
 
 
-def test_forecast_keyboard_has_both_horizon_buttons_with_correct_callback_data():
-    markup = _forecast_keyboard("SBER")
-    buttons = [btn for row in markup.inline_keyboard for btn in row]
-    callback_data = {btn.callback_data for btn in buttons}
-    assert callback_data == {"forecast:SBER:7d", "forecast:SBER:30d"}
+def test_analysis_keyboard_has_forecast_buttons_for_shares_and_bonds():
+    for instrument_type in ("share", "bond"):
+        markup = _analysis_keyboard("SBER", instrument_type)
+        buttons = [btn for row in markup.inline_keyboard for btn in row]
+        callback_data = {btn.callback_data for btn in buttons}
+        assert {"forecast:SBER:7d", "forecast:SBER:30d"} <= callback_data
+
+
+def test_analysis_keyboard_adds_fundamentals_button_only_for_shares():
+    share_markup = _analysis_keyboard("SBER", "share")
+    bond_markup = _analysis_keyboard("SU26238RMFS4", "bond")
+    share_callback_data = {btn.callback_data for row in share_markup.inline_keyboard for btn in row}
+    bond_callback_data = {btn.callback_data for row in bond_markup.inline_keyboard for btn in row}
+    assert "fund:SBER" in share_callback_data
+    assert not any(cd.startswith("fund:") for cd in bond_callback_data)
 
 
 def _make_forecast(horizon_days: int) -> Forecast:
@@ -108,3 +119,53 @@ def test_format_forecast_includes_ticker_horizon_and_bands():
     assert "106.00" in text  # median[-1]
     assert "101.00" in text and "111.00" in text  # 80% band at the last step
     assert "не является инвестиционной рекомендацией" in text
+
+
+def _make_report(**metric_overrides) -> FundamentalReport:
+    defaults = dict(
+        currency="rub", market_cap=1_000_000.0, pe_ratio=4.8, price_to_sales=0.54,
+        price_to_book=0.9, ev_to_ebitda=3.2, net_debt_to_ebitda=1.1,
+        fixed_charge_coverage=6.4, free_cash_flow=120_000_000_000.0, roe_pct=22.4,
+        roic_pct=18.0, net_margin_pct=17.2, revenue_ttm=1_000_000_000.0,
+        revenue_growth_3y_pct=14.2, dividend_yield_pct=11.8, dividend_yield_is_forward=True,
+        payout_ratio_pct=50.0, high_52w=328.24, low_52w=245.13, beta=0.54,
+        free_float_pct=48.0, shares_outstanding=21_586_948_000.0,
+        revenue_change_5y_pct=242.17, ebitda_change_5y_pct=None, total_debt_change_5y_pct=None,
+        buy_back_ttm=None, number_of_employees=None,
+    )
+    defaults.update(metric_overrides)
+    metrics = FundamentalMetrics(**defaults)
+    health = HealthScore(score=78, label="Высокое качество", emoji="🟢", factors=["низкая долговая нагрузка"])
+    return FundamentalReport(
+        metrics=metrics, health=health, combined_verdict="STRONG BUY",
+        summary="Низкая долговая нагрузка делает актив фундаментально устойчивым.",
+    )
+
+
+def test_format_fundamentals_includes_health_score_and_verdict():
+    text = _format_fundamentals("SBER", _make_report())
+    assert "78/100" in text
+    assert "STRONG BUY" in text
+    assert "4.8x" in text  # P/E
+    assert "1.1x" in text  # Net Debt/EBITDA
+    assert "11.8%" in text  # dividend yield
+    assert "устойчивой долговой" not in text  # sanity: not garbled
+    assert "Автоматическое резюме" in text
+
+
+def test_format_fundamentals_handles_missing_metrics_gracefully():
+    text = _format_fundamentals("SBER", _make_report(
+        pe_ratio=None, ev_to_ebitda=None, price_to_book=None, price_to_sales=None,
+        net_debt_to_ebitda=None, free_cash_flow=None, fixed_charge_coverage=None,
+        dividend_yield_pct=None, payout_ratio_pct=None,
+    ))
+    assert "н/д" in text
+    assert "нет данных" in text
+
+
+def test_format_fund_detail_includes_extended_fields():
+    text = _format_fund_detail("SBER", _make_report())
+    assert "328.24" in text  # 52w high
+    assert "0.54" in text  # beta
+    assert "+242.2%" in text  # 5y revenue change (242.17 rounded to 1 decimal)
+    assert "только один текущий срез" in text

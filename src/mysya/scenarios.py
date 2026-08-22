@@ -3,23 +3,24 @@
 Pure arithmetic over an already-computed :class:`~mysya.analyzer.AnalysisResult`.
 No LLM calls, no network calls.
 
-Six independent scoring models ("Тренд и импульс", "Волатильность и диапазон",
-"Осциллятор и пивоты", "Полосы Боллинджера", "Объём и институциональный след",
-"Ордерфлоу") each propose their own entry/stop-loss/take-profit/probability
-for three horizons (short/medium/long-term). The horizon's displayed scenario
-is a confidence-weighted consensus across the models that agree with the
-majority direction; the horizon with the highest consensus probability is
-flagged as the most likely scenario. A seventh factor — the IMOEX broad-market
-trend — doesn't produce its own entry/SL/TP (an index has no tradeable levels
-for a single stock), so it acts as a probability dampener instead: it softens
-the final confidence when a share's scenario runs against a strong opposing
+Seven independent scoring models ("Тренд и импульс", "Волатильность и
+диапазон", "Осциллятор и пивоты", "Полосы Боллинджера", "Объём и
+институциональный след", "Ордерфлоу", "Фундаментальный анализ") each propose
+their own entry/stop-loss/take-profit/probability for three horizons
+(short/medium/long-term). The horizon's displayed scenario is a
+confidence-weighted consensus across the models that agree with the majority
+direction; the horizon with the highest consensus probability is flagged as
+the most likely scenario. An eighth factor — the IMOEX broad-market trend —
+doesn't produce its own entry/SL/TP (an index has no tradeable levels for a
+single stock), so it acts as a probability dampener instead: it softens the
+final confidence when a share's scenario runs against a strong opposing
 index trend, unless the stock's own momentum is extreme enough to override it.
 
 Every model result and every consensus figure carries the exact inputs and
 formula text used to derive it, so the UI can show a genuine calculation
 breakdown rather than restating the same numbers without justification.
 
-Two models are intentionally *not* implemented as specced upstream, because
+Two things are intentionally *not* implemented as specced upstream, because
 the data doesn't exist for what this app analyzes:
   - Open Interest has no meaning for shares/bonds — it's a futures-only
     concept, and T-Bank Invest API doesn't expose futures here.
@@ -27,6 +28,12 @@ the data doesn't exist for what this app analyzes:
     (`volume_buy`/`volume_sell` per candle from the API) for cumulative
     delta — not a synthetic proxy — but is explicitly a same-candle
     approximation, not tick-by-tick order flow.
+
+The fundamental model's inputs (P/E, ROE, debt ratios, ...) come from
+T-Bank's real GetAssetFundamentals endpoint, and its directional lean comes
+from the real analyst consensus target price (GetConsensusForecasts) when
+available — see mysya.fundamentals for the data-quality caveats (T-Bank's
+bare 0.0 for "not reported", no Interest Coverage field, etc).
 """
 
 from dataclasses import dataclass, field
@@ -35,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 from .analyzer import AnalysisResult
+from .fundamentals import AnalystConsensus, FundamentalContext, FundamentalMetrics, compute_health_score
 
 STRONG = 0.5
 
@@ -60,6 +68,7 @@ MODEL_LABELS: dict[str, str] = {
     "bollinger": "Полосы Боллинджера (сжатие/расширение)",
     "volume": "Объём и институциональный след (VWAP/CMF/POC)",
     "orderflow": "Ордерфлоу (кумулятивная дельта)",
+    "fundamental": "Фундаментальный анализ (мультипликаторы, долг, консенсус)",
 }
 
 
@@ -83,19 +92,31 @@ class _HorizonConfig:
 # short-lookback signal — it says little about a 60-90 day position, so its
 # weight drops sharply for longer horizons. Volume/institutional footprint
 # stays weighted throughout since accumulation/distribution patterns play out
-# over days-to-weeks, not just the current candle.
+# over days-to-weeks, not just the current candle. Fundamentals are the
+# mirror image of order flow: valuation/debt/quality barely matter for a
+# 1-7 day trade but dominate a 60-90+ day thesis, so its weight rises from
+# 0.05 to 0.20 as the horizon lengthens while order flow falls from 0.16 to 0.02.
 _HORIZONS: list[_HorizonConfig] = [
     _HorizonConfig(
         "short_term", "Краткосрок (1-7 дней)", 1.2, 2.0, True,
-        {"trend": 0.25, "volatility": 0.10, "oscillator": 0.15, "bollinger": 0.20, "volume": 0.15, "orderflow": 0.15},
+        {
+            "trend": 0.23, "volatility": 0.09, "oscillator": 0.14, "bollinger": 0.19,
+            "volume": 0.14, "orderflow": 0.16, "fundamental": 0.05,
+        },
     ),
     _HorizonConfig(
         "medium_term", "Среднесрок (14-30 дней)", 2.5, 2.5, False,
-        {"trend": 0.22, "volatility": 0.23, "oscillator": 0.18, "bollinger": 0.12, "volume": 0.18, "orderflow": 0.07},
+        {
+            "trend": 0.20, "volatility": 0.20, "oscillator": 0.16, "bollinger": 0.10,
+            "volume": 0.16, "orderflow": 0.06, "fundamental": 0.12,
+        },
     ),
     _HorizonConfig(
         "long_term", "Долгосрок (60-90+ дней)", 4.5, 3.0, False,
-        {"trend": 0.16, "volatility": 0.28, "oscillator": 0.24, "bollinger": 0.12, "volume": 0.16, "orderflow": 0.04},
+        {
+            "trend": 0.13, "volatility": 0.23, "oscillator": 0.20, "bollinger": 0.10,
+            "volume": 0.12, "orderflow": 0.02, "fundamental": 0.20,
+        },
     ),
 ]
 
@@ -716,6 +737,99 @@ def _model_orderflow(result: AnalysisResult, atr: float, cfg: _HorizonConfig, we
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
+def _model_fundamental(
+    result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float, fundamentals: FundamentalContext | None
+) -> _ModelSignal:
+    """Fundamental & analyst-consensus model.
+
+    Valuation/debt/quality (T-Bank's real GetAssetFundamentals) alone don't
+    imply a direction — a cheap, healthy stock can keep falling — so the
+    real analyst consensus target price (GetConsensusForecasts), a genuine
+    directional expectation, leads the blend when available; the quality
+    score only tilts it. Falls back to quality alone when there's no
+    consensus coverage, and to fully neutral when T-Bank has no fundamentals
+    for this instrument at all (bonds, or an uncovered share).
+    """
+    metrics: FundamentalMetrics | None = fundamentals.metrics if fundamentals else None
+    consensus: AnalystConsensus | None = fundamentals.consensus if fundamentals else None
+
+    if metrics is None:
+        return _ModelSignal(
+            0.0, result.close, None, None, None, 35.0,
+            "Нет фундаментальных данных (не акция или нет покрытия у T-Bank)",
+            [("Фундаментальные данные", "недоступны")],
+            "Недостаточно данных для фундаментальной модели",
+        )
+
+    health = compute_health_score(metrics)
+    quality_tilt = _clip((health.score - 50) / 50, -1, 1)
+
+    target_signal = None
+    upside_pct = None
+    if consensus is not None and consensus.target_price is not None and result.close > 0:
+        upside_pct = (consensus.target_price - result.close) / result.close * 100
+        target_signal = _clip(upside_pct / 15, -1, 1)
+
+    score = _clip(0.65 * target_signal + 0.35 * quality_tilt, -1, 1) if target_signal is not None else quality_tilt
+
+    direction = _direction(score, weak)
+    family = _family(direction)
+    entry = _entry_price(direction, result)
+    use_cap = cfg.key == "short_term"
+    stop_loss, take_profit, risk_reward = _directional_levels(
+        family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, result.support, result.resistance, use_cap
+    )
+
+    # Prefer the real analyst target price as TP when it lands on the same
+    # side as our own direction — a genuine external target beats a generic
+    # ATR multiple here.
+    used_consensus_tp = False
+    if stop_loss is not None and consensus is not None and consensus.target_price is not None:
+        if family == "bullish" and consensus.target_price > entry:
+            take_profit = consensus.target_price
+            risk_reward = (take_profit - entry) / (entry - stop_loss) if entry > stop_loss else float("inf")
+            used_consensus_tp = True
+        elif family == "bearish" and consensus.target_price < entry:
+            take_profit = consensus.target_price
+            risk_reward = (entry - take_profit) / (stop_loss - entry) if stop_loss > entry else float("inf")
+            used_consensus_tp = True
+
+    trigger_parts = [f"Health Score {health.score}/100 ({health.label})"]
+    if upside_pct is not None:
+        trigger_parts.append(f"консенсус-таргет {consensus.target_price:.2f} ({upside_pct:+.1f}%)")
+    trigger = ", ".join(trigger_parts)
+
+    probability = _clip(50 + 35 * abs(score), 30, 90)
+
+    inputs = [
+        ("Health Score", f"{health.score}/100 ({health.label})"),
+        ("P/E", f"{metrics.pe_ratio:.1f}x" if metrics.pe_ratio is not None else "н/д"),
+        ("Net Debt/EBITDA", f"{metrics.net_debt_to_ebitda:.1f}x" if metrics.net_debt_to_ebitda is not None else "н/д"),
+        ("ROE", f"{metrics.roe_pct:.1f}%" if metrics.roe_pct is not None else "н/д"),
+    ]
+    if consensus is not None and consensus.target_price is not None:
+        inputs.append((
+            "Консенсус-таргет аналитиков",
+            f"{consensus.target_price:.2f} {consensus.currency.upper()} "
+            f"({consensus.buy_count}B/{consensus.hold_count}H/{consensus.sell_count}S)",
+        ))
+
+    formula_parts = [f"quality_tilt = (HealthScore−50)/50 = {quality_tilt:+.2f}"]
+    if target_signal is not None:
+        formula_parts.append(f"target_signal = clip(upside/15%) = {target_signal:+.2f}")
+        formula_parts.append(f"score = 0.65×target_signal + 0.35×quality_tilt = {score:+.2f}")
+    else:
+        formula_parts.append(f"score = quality_tilt (нет консенсус-таргета) = {score:+.2f}")
+    formula = (
+        ". ".join(formula_parts) + ". "
+        + _atr_level_formula(family, entry, atr, cfg.stop_atr_mult, cfg.rr_mult, stop_loss, take_profit)
+    )
+    if used_consensus_tp:
+        formula += " (TP заменён на консенсус-таргет аналитиков)"
+
+    return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
+
+
 _MODEL_FUNCS = {
     "trend": _model_trend,
     "volatility": _model_volatility,
@@ -744,11 +858,17 @@ def _consensus_invalidation(family: str, stop_loss: float | None, result: Analys
 
 
 def _build_horizon(
-    cfg: _HorizonConfig, result: AnalysisResult, atr: float, benchmark_trend: str | None, weak: float
+    cfg: _HorizonConfig,
+    result: AnalysisResult,
+    atr: float,
+    benchmark_trend: str | None,
+    weak: float,
+    fundamentals: FundamentalContext | None,
 ) -> HorizonScenario:
     signals: dict[str, _ModelSignal] = {
         key: func(result, atr, cfg, weak) for key, func in _MODEL_FUNCS.items()
     }
+    signals["fundamental"] = _model_fundamental(result, atr, cfg, weak, fundamentals)
 
     consensus_score = sum(cfg.weights[key] * sig.score for key, sig in signals.items())
     consensus_direction = _direction(consensus_score, weak)
@@ -872,7 +992,10 @@ def _build_horizon(
 
 
 def build_scenario(
-    result: AnalysisResult, benchmark_df: pd.DataFrame | None = None, mode: str = DEFAULT_MODE
+    result: AnalysisResult,
+    benchmark_df: pd.DataFrame | None = None,
+    mode: str = DEFAULT_MODE,
+    fundamentals: FundamentalContext | None = None,
 ) -> TradeScenario:
     if mode not in SIGNAL_MODES:
         mode = DEFAULT_MODE
@@ -880,7 +1003,7 @@ def build_scenario(
 
     atr = _resolve_atr(result)
     benchmark_trend = _benchmark_trend(benchmark_df)
-    horizons = [_build_horizon(cfg, result, atr, benchmark_trend, weak) for cfg in _HORIZONS]
+    horizons = [_build_horizon(cfg, result, atr, benchmark_trend, weak, fundamentals) for cfg in _HORIZONS]
 
     winner = max(horizons, key=lambda h: h.probability_pct)
     for h in horizons:

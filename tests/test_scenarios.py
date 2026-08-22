@@ -123,13 +123,13 @@ class TestHorizonStructure:
         assert scenario.instrument_name == "Sberbank"
         assert scenario.currency == "RUB"
 
-    def test_each_horizon_has_six_algorithm_rows(self):
+    def test_each_horizon_has_seven_algorithm_rows(self):
         result = _make_result("Бычий", 55.0, 1.0, 0.5, "bullish")
         scenario = build_scenario(result)
         for h in scenario.horizons:
-            assert len(h.algorithms) == 6
+            assert len(h.algorithms) == 7
             assert {a.model for a in h.algorithms} == {
-                "trend", "volatility", "oscillator", "bollinger", "volume", "orderflow",
+                "trend", "volatility", "oscillator", "bollinger", "volume", "orderflow", "fundamental",
             }
 
 
@@ -275,7 +275,7 @@ class TestCalculationBreakdown:
         scenario = build_scenario(result)
         for h in scenario.horizons:
             assert {f.model for f in h.probability_breakdown} == {
-                "trend", "volatility", "oscillator", "bollinger", "volume", "orderflow",
+                "trend", "volatility", "oscillator", "bollinger", "volume", "orderflow", "fundamental",
             }
 
     def test_probability_breakdown_contribution_matches_weight_times_probability(self):
@@ -519,3 +519,86 @@ class TestSignalModes:
     def test_unknown_mode_falls_back_to_conservative(self):
         scenario = build_scenario(self._borderline_result(), mode="nonsense")
         assert scenario.mode == "conservative"
+
+
+class TestHorizonWeightsSumToOne:
+    def test_every_horizon_weight_dict_sums_to_one(self):
+        from mysya.scenarios import _HORIZONS
+
+        for cfg in _HORIZONS:
+            assert sum(cfg.weights.values()) == pytest.approx(1.0)
+
+
+def _fundamentals(metrics=None, consensus=None):
+    from mysya.fundamentals import FundamentalContext
+
+    return FundamentalContext(metrics=metrics, consensus=consensus)
+
+
+def _metrics(**overrides):
+    from mysya.fundamentals import FundamentalMetrics
+
+    defaults = dict(
+        currency="rub", market_cap=1000.0, pe_ratio=None, price_to_sales=None, price_to_book=None,
+        ev_to_ebitda=None, net_debt_to_ebitda=None, fixed_charge_coverage=None, free_cash_flow=None,
+        roe_pct=None, roic_pct=None, net_margin_pct=None, revenue_ttm=None, revenue_growth_3y_pct=None,
+        dividend_yield_pct=None, dividend_yield_is_forward=False, payout_ratio_pct=None,
+        high_52w=None, low_52w=None, beta=None, free_float_pct=None, shares_outstanding=None,
+        revenue_change_5y_pct=None, ebitda_change_5y_pct=None, total_debt_change_5y_pct=None,
+        buy_back_ttm=None, number_of_employees=None,
+    )
+    defaults.update(overrides)
+    return FundamentalMetrics(**defaults)
+
+
+def _consensus(**overrides):
+    from mysya.fundamentals import AnalystConsensus
+
+    defaults = dict(
+        currency="rub", target_price=None, target_low=None, target_high=None,
+        buy_count=0, hold_count=0, sell_count=0, recommendation=None,
+    )
+    defaults.update(overrides)
+    return AnalystConsensus(**defaults)
+
+
+class TestFundamentalModel:
+    def test_no_fundamentals_data_is_neutral(self):
+        result = _make_result("Флэт", 50.0, 0.0, 0.0, macd_crossover=None)
+        scenario = build_scenario(result, fundamentals=None)
+        fundamental = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "fundamental"
+        )
+        assert fundamental.action == "Вне рынка"
+        assert fundamental.stop_loss is None
+
+    def test_strong_health_score_without_consensus_leans_bullish(self):
+        result = _make_result("Флэт", 50.0, 0.0, 0.0, macd_crossover=None)
+        strong_metrics = _metrics(net_debt_to_ebitda=1.1, pe_ratio=4.8, free_cash_flow=1.0, roe_pct=22.4)
+        scenario = build_scenario(result, fundamentals=_fundamentals(metrics=strong_metrics))
+        fundamental = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "fundamental"
+        )
+        assert fundamental.action in {"Покупать", "Ожидание подтверждения"}
+
+    def test_bullish_consensus_target_price_becomes_the_take_profit(self):
+        result = _make_result("Флэт", 50.0, 0.0, 0.0, macd_crossover=None, close=100.0)
+        metrics = _metrics(net_debt_to_ebitda=1.1, pe_ratio=4.8)
+        consensus = _consensus(target_price=130.0, buy_count=10)  # +30% upside -> strong bullish
+        scenario = build_scenario(result, fundamentals=_fundamentals(metrics=metrics, consensus=consensus))
+        fundamental = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "fundamental"
+        )
+        assert fundamental.action == "Покупать"
+        assert fundamental.take_profit == pytest.approx(130.0)
+
+    def test_bearish_consensus_target_price_becomes_the_take_profit(self):
+        result = _make_result("Флэт", 50.0, 0.0, 0.0, macd_crossover=None, close=100.0)
+        metrics = _metrics(net_debt_to_ebitda=4.0)  # weak health -> reinforces the bearish lean
+        consensus = _consensus(target_price=70.0, sell_count=10)  # -30% downside -> strong bearish
+        scenario = build_scenario(result, fundamentals=_fundamentals(metrics=metrics, consensus=consensus))
+        fundamental = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "fundamental"
+        )
+        assert fundamental.action == "Продавать"
+        assert fundamental.take_profit == pytest.approx(70.0)
