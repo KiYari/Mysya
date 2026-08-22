@@ -7,6 +7,8 @@
     scenario.ticker            -> str
     scenario.instrument_name   -> str
     scenario.currency          -> str  (e.g. "rub")
+    scenario.mode              -> "conservative" | "aggressive"
+    scenario.mode_label        -> str, Russian, e.g. "Консервативный"
     scenario.horizons          -> list of exactly 3 items, each with:
         .horizon           -> "short_term" | "medium_term" | "long_term"
         .horizon_label     -> str, Russian, e.g. "Краткосрок (1-7 дней)"
@@ -90,7 +92,7 @@
 
 {% if scenario %}
 <div id="scenario-result">
-  <div class="section-title">Ансамбль сценариев — {{ scenario.instrument_name }} ({{ scenario.ticker }})</div>
+  <div class="section-title">Ансамбль сценариев — {{ scenario.instrument_name }} ({{ scenario.ticker }}) · режим: {{ scenario.mode_label }}</div>
   <div class="scenario-grid">
     {% for h in scenario.horizons %}
     <div class="card scenario-card{% if h.is_most_probable %} scenario-card-highlight{% endif %}">

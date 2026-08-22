@@ -482,3 +482,40 @@ class TestIntermarketFilterExtremeOverride:
         assert filt.applied is True
         assert filt.aligned is False
         assert filt.dampening == 1.0
+
+
+class TestSignalModes:
+    # RSI=48 -> oscillator score = clip((50-48)/20) = 0.1: below the
+    # conservative gate (0.2) but above the aggressive one (0.02) — a
+    # deliberately borderline case to prove the toggle actually moves it.
+    def _borderline_result(self):
+        return _make_result("Флэт", 48.0, 0.0, 0.0, macd_crossover=None)
+
+    def test_default_mode_is_conservative(self):
+        scenario = build_scenario(self._borderline_result())
+        assert scenario.mode == "conservative"
+        assert scenario.mode_label == "Консервативный"
+
+    def test_borderline_score_stays_neutral_in_conservative_mode(self):
+        scenario = build_scenario(self._borderline_result(), mode="conservative")
+        oscillator = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "oscillator"
+        )
+        assert oscillator.action == "Вне рынка"
+        assert oscillator.stop_loss is None
+        assert oscillator.take_profit is None
+
+    def test_borderline_score_gets_a_direction_and_levels_in_aggressive_mode(self):
+        scenario = build_scenario(self._borderline_result(), mode="aggressive")
+        assert scenario.mode == "aggressive"
+        assert scenario.mode_label == "Агрессивный"
+        oscillator = next(
+            a for a in _horizon(scenario, "medium_term").algorithms if a.model == "oscillator"
+        )
+        assert oscillator.action == "Ожидание подтверждения"
+        assert oscillator.stop_loss is not None
+        assert oscillator.take_profit is not None
+
+    def test_unknown_mode_falls_back_to_conservative(self):
+        scenario = build_scenario(self._borderline_result(), mode="nonsense")
+        assert scenario.mode == "conservative"

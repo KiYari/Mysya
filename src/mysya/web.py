@@ -10,7 +10,7 @@ from fastapi.templating import Jinja2Templates
 
 from .config import Settings, load_settings
 from .forecaster import ForecastError
-from .scenarios import build_scenario
+from .scenarios import DEFAULT_MODE, MODE_LABELS, build_scenario
 from .service import AnalysisError, normalize_timeframe, run_analysis, run_forecast
 
 logger = logging.getLogger(__name__)
@@ -39,13 +39,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Mysya — Технический анализ")
     app.state.settings = settings or load_settings()
 
-    async def _analyze_ctx(ticker: str, timeframe: str) -> dict:
+    async def _analyze_ctx(ticker: str, timeframe: str, mode: str) -> dict:
         """Base page context shared by /analyze and /forecast: the main
         result card, its chart, and the ensemble scenario grid."""
         ctx: dict = {
             "timeframes": TIMEFRAME_LABELS,
+            "modes": MODE_LABELS,
             "ticker": ticker.strip().upper(),
             "timeframe": timeframe,
+            "mode": mode if mode in MODE_LABELS else DEFAULT_MODE,
             "scenario": None,
             "forecast": None,
         }
@@ -66,7 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ctx["verdict_class"] = VERDICT_CLASS.get(result.verdict, "")
         ctx["trend_class"] = TREND_CLASS.get(result.trend, "")
         try:
-            ctx["scenario"] = build_scenario(result, benchmark_df)
+            ctx["scenario"] = build_scenario(result, benchmark_df, mode=ctx["mode"])
         except Exception:
             logger.exception("Scenario build failed for %s", result.instrument.ticker)
         return ctx
@@ -76,7 +78,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "index.html",
-            {"timeframes": TIMEFRAME_LABELS, "ticker": "", "timeframe": "D", "scenario": None, "forecast": None},
+            {
+                "timeframes": TIMEFRAME_LABELS,
+                "modes": MODE_LABELS,
+                "ticker": "",
+                "timeframe": "D",
+                "mode": DEFAULT_MODE,
+                "scenario": None,
+                "forecast": None,
+            },
         )
 
     @app.post("/analyze", response_class=HTMLResponse)
@@ -84,8 +94,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         ticker: str = Form(...),
         timeframe: str = Form("D"),
+        mode: str = Form(DEFAULT_MODE),
     ) -> HTMLResponse:
-        ctx = await _analyze_ctx(ticker, timeframe)
+        ctx = await _analyze_ctx(ticker, timeframe, mode)
         return templates.TemplateResponse(request, "index.html", ctx)
 
     @app.post("/forecast", response_class=HTMLResponse)
@@ -93,9 +104,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         ticker: str = Form(...),
         timeframe: str = Form("D"),
+        mode: str = Form(DEFAULT_MODE),
         horizon: int = Form(...),
     ) -> HTMLResponse:
-        ctx = await _analyze_ctx(ticker, timeframe)
+        ctx = await _analyze_ctx(ticker, timeframe, mode)
         if "error" not in ctx:
             try:
                 forecast_data, forecast_chart_bytes = await run_forecast(app.state.settings, ticker, horizon)

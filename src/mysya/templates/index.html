@@ -43,6 +43,7 @@
   .field label { font-size: 0.85rem; color: var(--text-dim); }
   .field-ticker { flex: 1 1 220px; }
   .field-timeframe { flex: 0 0 160px; }
+  .field-mode { flex: 0 0 190px; }
 
   input[type=text], select {
     background: var(--bg);
@@ -138,6 +139,7 @@
 
   @media (max-width: 480px) {
     .field-timeframe { flex-basis: 100%; }
+    .field-mode { flex-basis: 100%; }
     form { flex-direction: column; align-items: stretch; }
     button[type=submit] { width: 100%; }
   }
@@ -506,6 +508,14 @@
           {% endfor %}
         </select>
       </div>
+      <div class="field field-mode">
+        <label for="mode">Режим сигналов</label>
+        <select id="mode" name="mode">
+          {% for code, label in modes.items() %}
+          <option value="{{ code }}" {% if code == mode %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
       <div class="field">
         <button type="submit">Проанализировать</button>
       </div>
@@ -641,12 +651,14 @@
       <form method="post" action="/forecast" class="forecast-form">
         <input type="hidden" name="ticker" value="{{ result.instrument.ticker }}">
         <input type="hidden" name="timeframe" value="{{ result.timeframe }}">
+        <input type="hidden" name="mode" value="{{ mode }}">
         <input type="hidden" name="horizon" value="7">
         <button type="submit">⏱️ Прогноз на 7 дней</button>
       </form>
       <form method="post" action="/forecast" class="forecast-form">
         <input type="hidden" name="ticker" value="{{ result.instrument.ticker }}">
         <input type="hidden" name="timeframe" value="{{ result.timeframe }}">
+        <input type="hidden" name="mode" value="{{ mode }}">
         <input type="hidden" name="horizon" value="30">
         <button type="submit">📅 Прогноз на 30 дней</button>
       </form>

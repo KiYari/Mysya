@@ -37,7 +37,19 @@ import pandas as pd
 from .analyzer import AnalysisResult
 
 STRONG = 0.5
-WEAK = 0.2
+
+# The "weak" gate decides whether a model's score counts as a real direction
+# (and therefore gets an SL/TP) or as "neutral" (shown as "—" — no fabricated
+# levels for a non-existent edge). Conservative is the default: a model has
+# to lean noticeably one way before it commits to a trade idea. Aggressive
+# lowers that bar to near-zero, so almost every nonzero score gets a
+# direction and concrete levels, even on a very marginal lean.
+WEAK_CONSERVATIVE = 0.2
+WEAK_AGGRESSIVE = 0.02
+
+SIGNAL_MODES: dict[str, float] = {"conservative": WEAK_CONSERVATIVE, "aggressive": WEAK_AGGRESSIVE}
+MODE_LABELS: dict[str, str] = {"conservative": "Консервативный", "aggressive": "Агрессивный"}
+DEFAULT_MODE = "conservative"
 
 _TREND_SCORE = {"Бычий": 1, "Медвежий": -1, "Флэт": 0}
 
@@ -163,6 +175,8 @@ class TradeScenario:
     instrument_name: str
     currency: str
     horizons: list[HorizonScenario]
+    mode: str
+    mode_label: str
 
 
 def _clip(value: float, lo: float, hi: float) -> float:
@@ -178,14 +192,14 @@ def _resolve_atr(result: AnalysisResult) -> float:
     return atr
 
 
-def _direction(score: float) -> str:
+def _direction(score: float, weak: float) -> str:
     if score >= STRONG:
         return "bullish_strong"
     if score <= -STRONG:
         return "bearish_strong"
-    if score >= WEAK:
+    if score >= weak:
         return "bullish_weak"
-    if score <= -WEAK:
+    if score <= -weak:
         return "bearish_weak"
     return "neutral"
 
@@ -405,7 +419,7 @@ class _ModelSignal:
     formula: str
 
 
-def _model_trend(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_trend(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Model A: EMA50/EMA200 trend alignment + MACD histogram slope + RSI."""
     trend_score = _TREND_SCORE[result.trend]
     rsi_score = _clip((50 - result.rsi) / 20, -1, 1)
@@ -428,7 +442,7 @@ def _model_trend(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _Mo
     macd_component = macd_score * 0.7 + hist_slope * 0.3
 
     score = _clip(0.4 * trend_score + 0.3 * rsi_score + 0.3 * macd_component, -1, 1)
-    direction = _direction(score)
+    direction = _direction(score, weak)
     family = _family(direction)
     entry = _entry_price(direction, result)
     use_cap = cfg.key == "short_term"
@@ -459,10 +473,10 @@ def _model_trend(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _Mo
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
-def _model_volatility(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_volatility(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Model B: pure trend direction, targets bounded by the ATR channel and S/R."""
     score = float(_TREND_SCORE[result.trend])
-    direction = _direction(score)
+    direction = _direction(score, weak)
     family = _family(direction)
     entry = _entry_price(direction, result)
     stop_loss, take_profit, risk_reward = _directional_levels(
@@ -498,10 +512,10 @@ def _model_volatility(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
-def _model_oscillator(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_oscillator(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Model C: RSI extremes + pivot-point structure, reversal-oriented."""
     score = _clip((50 - result.rsi) / 20, -1, 1)
-    direction = _direction(score)
+    direction = _direction(score, weak)
     family = _family(direction)
     entry = _entry_price(direction, result)
 
@@ -529,7 +543,7 @@ def _model_oscillator(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
-def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Model D: Bollinger Band squeeze (breakout continuation) / expansion (mean reversion)."""
     state, width_now, width_avg, bb_mid = _bollinger_state(result.df)
     trend_score = _TREND_SCORE[result.trend]
@@ -543,7 +557,7 @@ def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
 
     if state == "squeeze":
         score = float(trend_score)
-        direction = _direction(score)
+        direction = _direction(score, weak)
         family = _family(direction)
         entry = _entry_price(direction, result)
         stop_loss, take_profit, risk_reward = _directional_levels(
@@ -563,7 +577,7 @@ def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
             score = 0.6
         else:
             score = 0.0
-        direction = _direction(score)
+        direction = _direction(score, weak)
         family = _family(direction)
         if direction == "bullish_weak":
             stop_loss = entry - cfg.stop_atr_mult * atr
@@ -587,7 +601,7 @@ def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
             formula = "Расширение полос без явного отклонения от средней — сигнал нейтрален"
     else:
         score = trend_score * 0.5
-        direction = _direction(score)
+        direction = _direction(score, weak)
         family = _family(direction)
         entry = _entry_price(direction, result)
         stop_loss, take_profit, risk_reward = _directional_levels(
@@ -603,7 +617,7 @@ def _model_bollinger(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
-def _model_volume(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_volume(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Volume & institutional footprint: anchored VWAP + CMF(20) + Volume Profile POC/VAH/VAL."""
     df = result.df
     vwap, cmf = _vwap_and_cmf(df)
@@ -614,7 +628,7 @@ def _model_volume(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _M
     poc_component = _clip((result.close - poc) / atr, -1, 1)
 
     score = _clip(0.45 * vwap_component + 0.35 * cmf_component + 0.20 * poc_component, -1, 1)
-    direction = _direction(score)
+    direction = _direction(score, weak)
     family = _family(direction)
     entry = _entry_price(direction, result)
     stop_loss, take_profit, risk_reward = _directional_levels(
@@ -641,7 +655,7 @@ def _model_volume(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _M
     return _ModelSignal(score, entry, stop_loss, take_profit, risk_reward, probability, trigger, inputs, formula)
 
 
-def _model_orderflow(result: AnalysisResult, atr: float, cfg: _HorizonConfig) -> _ModelSignal:
+def _model_orderflow(result: AnalysisResult, atr: float, cfg: _HorizonConfig, weak: float) -> _ModelSignal:
     """Order flow: cumulative delta from REAL exchange-reported aggressor
     volume (`volume_buy`/`volume_sell` per candle) — not a synthetic proxy,
     but a same-candle approximation, not tick-by-tick order flow. Rising
@@ -678,7 +692,7 @@ def _model_orderflow(result: AnalysisResult, atr: float, cfg: _HorizonConfig) ->
         kind = "дельта нейтральна"
         score = 0.0
 
-    direction = _direction(score)
+    direction = _direction(score, weak)
     family = _family(direction)
     entry = _entry_price(direction, result)
     stop_loss, take_profit, risk_reward = _directional_levels(
@@ -730,20 +744,20 @@ def _consensus_invalidation(family: str, stop_loss: float | None, result: Analys
 
 
 def _build_horizon(
-    cfg: _HorizonConfig, result: AnalysisResult, atr: float, benchmark_trend: str | None
+    cfg: _HorizonConfig, result: AnalysisResult, atr: float, benchmark_trend: str | None, weak: float
 ) -> HorizonScenario:
     signals: dict[str, _ModelSignal] = {
-        key: func(result, atr, cfg) for key, func in _MODEL_FUNCS.items()
+        key: func(result, atr, cfg, weak) for key, func in _MODEL_FUNCS.items()
     }
 
     consensus_score = sum(cfg.weights[key] * sig.score for key, sig in signals.items())
-    consensus_direction = _direction(consensus_score)
+    consensus_direction = _direction(consensus_score, weak)
     consensus_family = _family(consensus_direction)
     action = _action_label(consensus_direction, cfg.leveraged)
 
     agreeing = [
         (key, sig) for key, sig in signals.items()
-        if consensus_family != "neutral" and _family(_direction(sig.score)) == consensus_family
+        if consensus_family != "neutral" and _family(_direction(sig.score, weak)) == consensus_family
     ]
     agreeing_keys = {key for key, _ in agreeing}
 
@@ -823,7 +837,7 @@ def _build_horizon(
         AlgorithmResult(
             model=key,
             name=MODEL_LABELS[key],
-            action=_action_label(_direction(sig.score), cfg.leveraged),
+            action=_action_label(_direction(sig.score, weak), cfg.leveraged),
             entry=sig.entry,
             stop_loss=sig.stop_loss,
             take_profit=sig.take_profit,
@@ -857,10 +871,16 @@ def _build_horizon(
     )
 
 
-def build_scenario(result: AnalysisResult, benchmark_df: pd.DataFrame | None = None) -> TradeScenario:
+def build_scenario(
+    result: AnalysisResult, benchmark_df: pd.DataFrame | None = None, mode: str = DEFAULT_MODE
+) -> TradeScenario:
+    if mode not in SIGNAL_MODES:
+        mode = DEFAULT_MODE
+    weak = SIGNAL_MODES[mode]
+
     atr = _resolve_atr(result)
     benchmark_trend = _benchmark_trend(benchmark_df)
-    horizons = [_build_horizon(cfg, result, atr, benchmark_trend) for cfg in _HORIZONS]
+    horizons = [_build_horizon(cfg, result, atr, benchmark_trend, weak) for cfg in _HORIZONS]
 
     winner = max(horizons, key=lambda h: h.probability_pct)
     for h in horizons:
@@ -872,4 +892,6 @@ def build_scenario(result: AnalysisResult, benchmark_df: pd.DataFrame | None = N
         instrument_name=result.instrument.name,
         currency=result.instrument.currency,
         horizons=horizons,
+        mode=mode,
+        mode_label=MODE_LABELS[mode],
     )
