@@ -1,9 +1,8 @@
 from conftest import make_ohlc_df
 
 from mysya.analyzer import TradeLevels, _compute_indicators
-from mysya.chart_builder import build_chart, build_forecast_chart, build_revenue_projection_chart
+from mysya.chart_builder import build_chart, build_forecast_chart
 from mysya.forecaster import build_forecast
-from mysya.fundamentals import RevenueProjectionPoint
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -58,16 +57,3 @@ def test_build_forecast_chart_with_trade_levels_overlay(uptrend_df):
     )
 
     assert png_bytes.startswith(PNG_MAGIC)
-
-
-def test_build_revenue_projection_chart_returns_valid_png():
-    points = [
-        RevenueProjectionPoint(label="Сейчас (TTM)", value=100_000_000_000.0, is_projected=False),
-        RevenueProjectionPoint(label="+1 г.", value=114_000_000_000.0, is_projected=True),
-        RevenueProjectionPoint(label="+2 г.", value=130_000_000_000.0, is_projected=True),
-        RevenueProjectionPoint(label="+3 г.", value=148_000_000_000.0, is_projected=True),
-    ]
-    png_bytes = build_revenue_projection_chart(points, "Test Share — проекция выручки", "rub")
-
-    assert png_bytes.startswith(PNG_MAGIC)
-    assert len(png_bytes) > 500

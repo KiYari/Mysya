@@ -37,6 +37,10 @@ class BondMetrics:
     macaulay_duration_years: float | None = None
     modified_duration_years: float | None = None
     accrued_interest: float | None = None
+    # G-spread vs. the real OFZ curve (see mysya.screening.build_bond_gspread_screen)
+    g_spread_bps: float | None = None
+    g_spread_benchmark_ytm_pct: float | None = None
+    g_spread_signal: str | None = None
 
 
 @dataclass

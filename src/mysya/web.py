@@ -1,6 +1,5 @@
 """Web UI: same analysis pipeline as the Telegram bot, served over HTTP."""
 
-import asyncio
 import base64
 import logging
 from pathlib import Path
@@ -10,11 +9,11 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from .chart_builder import build_revenue_projection_chart
 from .config import Settings, load_settings
 from .forecaster import ForecastError
-from .fundamentals import MACRO_NOTE, METRIC_GLOSSARY, build_recommendation, compute_health_score, project_revenue
+from .fundamentals import MACRO_NOTE, METRIC_GLOSSARY, build_recommendation, compute_health_score
 from .scenarios import DEFAULT_MODE, MODE_LABELS, build_scenario
+from .screening import build_equity_valuation_screen, build_technical_screen
 from .service import AnalysisError, normalize_timeframe, run_analysis, run_forecast
 
 logger = logging.getLogger(__name__)
@@ -67,7 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "scenario": None,
             "forecast": None,
             "fundamental_card": None,
-            "fundamental_chart_data_uri": None,
+            "technical_screen": None,
         }
         try:
             normalized_timeframe = normalize_timeframe(timeframe)
@@ -92,6 +91,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("Scenario build failed for %s", result.instrument.ticker)
 
+        try:
+            ctx["technical_screen"] = build_technical_screen(result.df, result.rsi)
+        except Exception:
+            logger.exception("Technical screen build failed for %s", result.instrument.ticker)
+
         if fundamentals_ctx is not None and fundamentals_ctx.metrics is not None:
             try:
                 metrics = fundamentals_ctx.metrics
@@ -104,20 +108,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "consensus": fundamentals_ctx.consensus,
                     "health": compute_health_score(metrics),
                     "recommendation": recommendation,
+                    "valuation_screen": build_equity_valuation_screen(
+                        metrics, fundamentals_ctx.moex_market_cap, fundamentals_ctx.ras
+                    ),
                     "glossary": METRIC_GLOSSARY,
                     "macro_note": MACRO_NOTE,
                 }
-                projection = project_revenue(metrics)
-                if projection is not None:
-                    chart_bytes = await asyncio.to_thread(
-                        build_revenue_projection_chart,
-                        projection,
-                        f"{result.instrument.name} — проекция выручки (CAGR {metrics.revenue_growth_3y_pct:.1f}%)",
-                        result.instrument.currency,
-                    )
-                    ctx["fundamental_chart_data_uri"] = (
-                        "data:image/png;base64," + base64.b64encode(chart_bytes).decode("ascii")
-                    )
             except Exception:
                 logger.exception("Fundamental card build failed for %s", result.instrument.ticker)
 
@@ -137,7 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "scenario": None,
                 "forecast": None,
                 "fundamental_card": None,
-                "fundamental_chart_data_uri": None,
+                "technical_screen": None,
             },
         )
 

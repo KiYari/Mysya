@@ -7,7 +7,6 @@ import pandas as pd
 
 from .analyzer import TradeLevels
 from .forecaster import Forecast
-from .fundamentals import RevenueProjectionPoint
 
 matplotlib.use("Agg")
 
@@ -142,46 +141,6 @@ def build_forecast_chart(
 
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=110, bbox_inches="tight")
-    plt.close(fig)
-    buf.seek(0)
-    return buf.getvalue()
-
-
-def build_revenue_projection_chart(points: list[RevenueProjectionPoint], title: str, currency: str) -> bytes:
-    """Bar chart: reported TTM revenue + a compounded extrapolation of the
-    real 3-year CAGR forward. Projected bars are visually distinguished
-    (hatched, lighter) from the one real reported bar — this is a trend
-    extrapolation, not an analyst or company forecast, and the chart must
-    not look like one.
-    """
-    fig, ax = plt.subplots(figsize=(8, 4.5), facecolor="#131722")
-    ax.set_facecolor("#131722")
-
-    labels = [p.label for p in points]
-    values = [p.value / 1e9 for p in points]  # billions, for a readable axis
-    colors = ["#2196F3" if not p.is_projected else "#4dabf5" for p in points]
-    hatches = ["" if not p.is_projected else "//" for p in points]
-
-    bars = ax.bar(labels, values, color=colors)
-    for bar, hatch in zip(bars, hatches):
-        bar.set_hatch(hatch)
-        bar.set_edgecolor("#0d1117")
-
-    for bar, value in zip(bars, values):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2, bar.get_height(), f"{value:,.1f}".replace(",", " "),
-            ha="center", va="bottom", color="#e8ebf2", fontsize=9,
-        )
-
-    ax.set_title(title, color="#e8ebf2", fontsize=12)
-    ax.set_ylabel(f"Выручка, млрд {currency.upper()}", color="#9aa4b8")
-    ax.tick_params(colors="#9aa4b8")
-    for spine in ax.spines.values():
-        spine.set_color("#2b3245")
-    ax.grid(axis="y", color="#2b3245", linewidth=0.5, alpha=0.6)
-
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=110, bbox_inches="tight", facecolor=fig.get_facecolor())
     plt.close(fig)
     buf.seek(0)
     return buf.getvalue()

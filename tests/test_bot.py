@@ -1,6 +1,7 @@
 import pandas as pd
+from conftest import make_ohlc_df
 
-from mysya.analyzer import AnalysisResult, BondMetrics, TradeLevels
+from mysya.analyzer import AnalysisResult, BondMetrics, TradeLevels, _compute_indicators
 from mysya.bot import _analysis_keyboard, _format_fund_detail, _format_fundamentals, _format_forecast, _format_result
 from mysya.forecaster import Forecast
 from mysya.fundamentals import FundamentalMetrics, FundamentalReport, HealthScore
@@ -13,7 +14,7 @@ def make_share_result(**overrides) -> AnalysisResult:
         currency="rub", instrument_type="share",
     )
     defaults = dict(
-        df=pd.DataFrame(),
+        df=_compute_indicators(make_ohlc_df()),
         instrument=instrument,
         timeframe="D",
         close=250.5,
@@ -146,11 +147,9 @@ def test_format_fundamentals_includes_health_score_and_verdict():
     text = _format_fundamentals("SBER", _make_report())
     assert "78/100" in text
     assert "STRONG BUY" in text
-    assert "4.8x" in text  # P/E
-    assert "1.1x" in text  # Net Debt/EBITDA
-    assert "11.8%" in text  # dividend yield
-    assert "устойчивой долговой" not in text  # sanity: not garbled
-    assert "Автоматическое резюме" in text
+    assert "4.8x" in text  # P/E, from the equity valuation screen
+    assert "Низкая долговая нагрузка" in text  # report.summary, verbatim
+    assert "нет покрытия аналитиками" in text  # no consensus set on the report
 
 
 def test_format_fundamentals_handles_missing_metrics_gracefully():
@@ -159,8 +158,10 @@ def test_format_fundamentals_handles_missing_metrics_gracefully():
         net_debt_to_ebitda=None, free_cash_flow=None, fixed_charge_coverage=None,
         dividend_yield_pct=None, payout_ratio_pct=None,
     ))
-    assert "н/д" in text
-    assert "нет данных" in text
+    # No valuation metrics available -> the valuation section is omitted
+    # entirely (not fabricated as "н/д" rows), but the rest still renders.
+    assert "Оценка стоимости" not in text
+    assert "78/100" in text
 
 
 def test_format_fund_detail_includes_extended_fields():

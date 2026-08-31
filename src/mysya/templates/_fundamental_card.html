@@ -3,31 +3,20 @@
   `fundamental_card`, which is `None` until a share with real T-Bank
   fundamentals has been analyzed (bonds and uncovered tickers never set it).
 
+  Deliberately brief and collapsed by default (<details>) — a short
+  price-forecast line plus the equity valuation screen, not the full
+  glossary/breakdown this card used to show.
+
     fundamental_card.metrics         -> FundamentalMetrics (see mysya.fundamentals)
     fundamental_card.consensus       -> AnalystConsensus | None
     fundamental_card.health          -> HealthScore (score/label/emoji/factors)
     fundamental_card.recommendation  -> FundamentalRecommendation
-                                         (action/entry/stop_loss/take_profit/
-                                          risk_reward/horizon_label/rationale)
-    fundamental_card.glossary        -> dict[key -> (name, description)] — the
-                                         plain-language definition shown under
-                                         every metric on this card
-    fundamental_card.macro_note      -> str — why key rate/inflation/insider
-                                         trades aren't shown (not available
-                                         via T-Bank API at all)
-
-  `fundamental_chart_data_uri` (sibling context var) is the revenue
-  projection chart's data URI, or `None` if TTM revenue / 3Y CAGR aren't
-  both available.
+    fundamental_card.valuation_screen -> EquityValuationScreen (see mysya.screening)
 -->
 {% macro fmt_money(value, currency) -%}
 {%- if value is none -%}н/д
 {%- else -%}{{ "{:,.0f}".format(value)|replace(",", " ") }} {{ currency|upper }}
 {%- endif -%}
-{%- endmacro %}
-
-{% macro fmt_x(value) -%}
-{%- if value is none -%}н/д{%- else -%}{{ "%.1f"|format(value) }}x{%- endif -%}
 {%- endmacro %}
 
 {% macro fmt_pct(value, sign=False) -%}
@@ -37,36 +26,34 @@
 {%- endif -%}
 {%- endmacro %}
 
-{% macro metric_block(key, value_html) %}
-<div class="fund-metric">
-  <div class="fund-metric-head">
-    <span class="fund-metric-name">{{ fundamental_card.glossary[key][0] }}</span>
-    <span class="fund-metric-value">{{ value_html }}</span>
-  </div>
-  <div class="fund-metric-desc">{{ fundamental_card.glossary[key][1] }}</div>
-</div>
-{% endmacro %}
-
 {% if fundamental_card %}
 {% set m = fundamental_card.metrics %}
 {% set rec = fundamental_card.recommendation %}
 {% set h = fundamental_card.health %}
-<div class="card fund-card" id="fundamental-card">
-  <div class="section-title">💼 Фундаментальный разбор — {{ ticker }}</div>
-
-  <div class="fund-header-row">
+{% set vs = fundamental_card.valuation_screen %}
+<details class="card fund-card" id="fundamental-card">
+  <summary class="fund-summary">
+    <span class="section-title fund-summary-title">💼 Фундаментальный разбор — {{ ticker }}</span>
     <span class="badge {% if h.score > 70 %}verdict-buy{% elif h.score < 40 %}verdict-sell{% else %}verdict-neutral{% endif %}">
-      {{ h.emoji }} Health Score: {{ h.score }}/100 ({{ h.label }})
+      {{ h.emoji }} {{ h.score }}/100
     </span>
-  </div>
+    <span class="badge {% if rec.action in ['Покупать', 'Накапливать (слабый сигнал)'] %}verdict-buy{% elif rec.action in ['Продавать', 'Сокращать (слабый сигнал)'] %}verdict-sell{% else %}verdict-neutral{% endif %}">
+      {{ rec.action }}
+    </span>
+  </summary>
 
-  <div class="fund-recommendation">
-    <div class="fund-recommendation-action">
-      <span class="badge {% if rec.action in ['Покупать', 'Накапливать (слабый сигнал)'] %}verdict-buy{% elif rec.action in ['Продавать', 'Сокращать (слабый сигнал)'] %}verdict-sell{% else %}verdict-neutral{% endif %}">
-        {{ rec.action }}
-      </span>
-      <span class="fund-horizon-label">{{ rec.horizon_label }}</span>
+  <div class="fund-brief">
+    {% if fundamental_card.consensus and fundamental_card.consensus.target_price %}
+    <div class="fund-forecast-line">
+      📈 Прогноз цены (консенсус аналитиков): {{ fmt_money(fundamental_card.consensus.target_price, fundamental_card.consensus.currency) }}
+      ({{ fmt_money(fundamental_card.consensus.target_low, fundamental_card.consensus.currency) }} – {{ fmt_money(fundamental_card.consensus.target_high, fundamental_card.consensus.currency) }})
     </div>
+    {% else %}
+    <div class="fund-forecast-line">📈 Прогноз цены: нет покрытия аналитиками.</div>
+    {% endif %}
+
+    <div class="fund-rationale">{{ rec.rationale }}</div>
+
     <div class="metrics scenario-metrics">
       <div class="metric">
         <div class="label">Entry</div>
@@ -91,83 +78,53 @@
         <div class="value">{% if rec.risk_reward is not none %}1:{{ "%.1f"|format(rec.risk_reward) }}{% else %}—{% endif %}</div>
       </div>
     </div>
-    <div class="fund-rationale">{{ rec.rationale }}</div>
-  </div>
 
-  <div class="section-title">🔹 Оценка стоимости (мультипликаторы)</div>
-  <div class="fund-metric-grid">
-    {{ metric_block("pe", fmt_x(m.pe_ratio)) }}
-    {{ metric_block("ps", fmt_x(m.price_to_sales)) }}
-    {{ metric_block("ev_ebitda", fmt_x(m.ev_to_ebitda)) }}
-    {{ metric_block("pb", fmt_x(m.price_to_book)) }}
-  </div>
+    {% if vs.metric_signals %}
+    <div class="section-title">🔍 Оценка стоимости (перекупленность / перепроданность)</div>
+    <div class="fund-metric-grid">
+      {% for row in vs.metric_signals %}
+      <div class="fund-metric">
+        <div class="fund-metric-head">
+          <span class="fund-metric-name">
+            {{ row.label }} (T-Bank)
+            <span class="tooltip-wrap">
+              <button type="button" class="tooltip-btn" aria-describedby="valuation-tip-{{ loop.index }}" aria-expanded="false" aria-label="Как вычислен {{ row.label }}">?</button>
+              <div class="tooltip-panel" id="valuation-tip-{{ loop.index }}" role="tooltip">
+                <p>{{ row.explanation }}</p>
+              </div>
+            </span>
+          </span>
+          <span class="fund-metric-value">{{ "%.1f"|format(row.value) }}x</span>
+        </div>
+        <div class="fund-metric-desc">{{ row.signal }}</div>
 
-  <div class="section-title">🛡️ Финансовое здоровье и долговая нагрузка</div>
-  <div class="fund-metric-grid">
-    {{ metric_block("net_debt_ebitda", fmt_x(m.net_debt_to_ebitda)) }}
-    {{ metric_block("interest_coverage", fmt_x(m.fixed_charge_coverage)) }}
-    {{ metric_block("fcf", fmt_money(m.free_cash_flow, m.currency)) }}
-  </div>
-
-  <div class="section-title">📈 Эффективность и темпы роста</div>
-  <div class="fund-metric-grid">
-    {{ metric_block("roe", fmt_pct(m.roe_pct)) }}
-    {{ metric_block("roic", fmt_pct(m.roic_pct)) }}
-    {{ metric_block("revenue_growth", fmt_pct(m.revenue_growth_3y_pct, sign=True)) }}
-    {{ metric_block("net_margin", fmt_pct(m.net_margin_pct)) }}
-  </div>
-
-  <div class="section-title">💰 Дивидендная политика и возврат капитала</div>
-  <div class="fund-metric-grid">
-    {{ metric_block("dividend_yield", fmt_pct(m.dividend_yield_pct) + (" (форвардная)" if m.dividend_yield_is_forward else " (trailing)" if m.dividend_yield_pct is not none else "")) }}
-    {{ metric_block("payout_ratio", fmt_pct(m.payout_ratio_pct)) }}
-    {{ metric_block("buyback", fmt_money(m.buy_back_ttm, m.currency)) }}
-  </div>
-
-  <div class="section-title">🌐 Консенсус аналитиков и макро-контекст</div>
-  <div class="fund-metric-grid">
-    {% if fundamental_card.consensus and fundamental_card.consensus.target_price %}
-    {{ metric_block("consensus", fmt_money(fundamental_card.consensus.target_price, fundamental_card.consensus.currency)
-        + " (" + fmt_money(fundamental_card.consensus.target_low, fundamental_card.consensus.currency)
-        + " – " + fmt_money(fundamental_card.consensus.target_high, fundamental_card.consensus.currency) + ")") }}
-    <div class="fund-metric fund-metric-note">
-      <div class="fund-metric-head"><span class="fund-metric-name">Рекомендации аналитиков</span></div>
-      <div class="fund-metric-desc">
-        {{ fundamental_card.consensus.buy_count }} «покупать» / {{ fundamental_card.consensus.hold_count }} «держать» /
-        {{ fundamental_card.consensus.sell_count }} «продавать»{% if fundamental_card.consensus.recommendation %} — консенсус: {{ fundamental_card.consensus.recommendation }}{% endif %}
+        {% if row.self_computed_explanation %}
+        <div class="fund-metric-self">
+          <div class="fund-metric-head">
+            <span class="fund-metric-name">
+              Самостоятельно (MOEX + РСБУ)
+              <span class="tooltip-wrap">
+                <button type="button" class="tooltip-btn" aria-describedby="valuation-self-tip-{{ loop.index }}" aria-expanded="false" aria-label="Как вычислено самостоятельно, {{ row.label }}">?</button>
+                <div class="tooltip-panel" id="valuation-self-tip-{{ loop.index }}" role="tooltip">
+                  <p>{{ row.self_computed_explanation }}</p>
+                </div>
+              </span>
+            </span>
+            <span class="fund-metric-value">{% if row.self_computed_value is not none %}{{ "%.1f"|format(row.self_computed_value) }}x{% else %}н/д{% endif %}</span>
+          </div>
+          {% if row.self_computed_signal %}<div class="fund-metric-desc">{{ row.self_computed_signal }}</div>{% endif %}
+        </div>
+        {% endif %}
       </div>
+      {% endfor %}
     </div>
-    {% else %}
-    {{ metric_block("consensus", "нет покрытия аналитиками") }}
+    <div class="fund-disclaimer">{{ vs.note }}</div>
     {% endif %}
-    <div class="fund-metric fund-metric-note">
-      <div class="fund-metric-head"><span class="fund-metric-name">Ключевая ставка, инфляция, сделки инсайдеров</span></div>
-      <div class="fund-metric-desc">{{ fundamental_card.macro_note }}</div>
+
+    <div class="fund-disclaimer">
+      Данные — из реального T-Bank GetAssetFundamentals / GetConsensusForecasts. Health Score и рекомендация —
+      детерминированная арифметика, без ИИ. Не является индивидуальной инвестиционной рекомендацией.
     </div>
   </div>
-
-  <div class="section-title">🧮 Как вычислено</div>
-  <div class="fund-how-computed">
-    <p>Health Score стартует с нейтральных 50 баллов и корректируется правилами: Net Debt/EBITDA &lt; 2.0x (+20), &gt; 3.5x (−25); P/E &lt; 15x (+15); положительный FCF (+15); ROE &gt; 15% (+15); payout &lt; 80% при ненулевой див. доходности (+15). Итог ограничен диапазоном 0–100.</p>
-    {% if h.factors %}
-    <p><strong>Для {{ ticker }} сработали:</strong> {{ h.factors|join("; ") }}.</p>
-    {% endif %}
-    <p>Рекомендация выше — это смесь качества (Health Score) и реального консенсус-таргета аналитиков: <code>score = 0.65×таргет-сигнал + 0.35×качество-сигнал</code>, где таргет-сигнал = ожидаемый апсайд к таргету, ограниченный ±15%. Take-Profit заменяется на реальный консенсус-таргет, когда он совпадает по направлению.</p>
-  </div>
-
-  {% if fundamental_chart_data_uri %}
-  <div class="section-title">📊 Проекция выручки</div>
-  <img class="chart-img" src="{{ fundamental_chart_data_uri }}" alt="Проекция выручки {{ ticker }}">
-  <div class="fund-disclaimer">
-    Экстраполяция текущего 3-летнего CAGR выручки вперёд — не прогноз аналитиков или компании.
-    У T-Bank Invest API нет исторического ряда по годам, только один текущий срез (TTM/MRQ).
-  </div>
-  {% endif %}
-
-  <div class="fund-disclaimer">
-    Все показатели — из реального T-Bank GetAssetFundamentals / GetConsensusForecasts, без сторонних источников.
-    Health Score и рекомендация — детерминированная арифметика, без ИИ. Interest Coverage Ratio в API нет —
-    показан ближайший реальный аналог (Fixed Charge Coverage). Не является индивидуальной инвестиционной рекомендацией.
-  </div>
-</div>
+</details>
 {% endif %}

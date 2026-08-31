@@ -28,17 +28,16 @@ snapshot — so the "detailed report" view below surfaces more of that same
 real snapshot (52-week range, beta, free float, 5-year change figures, ...)
 rather than fabricating a time series that doesn't exist.
 
-`build_recommendation` and `project_revenue` back the standalone fundamentals
-card on the web UI: a single long-horizon buy/hold/avoid call (same
-quality + consensus-target blend as the ensemble's fundamental model), plus
-a revenue projection chart that compounds the real reported 3-year CAGR
-forward — an extrapolation of the current trend, explicitly not an
-analyst or company forecast. Macro data (key rate, inflation) and insider
-transactions aren't exposed by T-Bank's API at all (`MACRO_NOTE`).
+`build_recommendation` backs the standalone fundamentals card on the web UI
+and bot: a single long-horizon buy/hold/avoid call (same quality +
+consensus-target blend as the ensemble's fundamental model). Macro data (key
+rate, inflation) and insider transactions aren't exposed by T-Bank's API at
+all (`MACRO_NOTE`).
 """
 
 from dataclasses import dataclass
 
+from .fns_bfo_client import RasFinancials
 from .tbank_client import ConsensusForecastsItem, StatisticResponse, quotation_to_float
 
 
@@ -165,9 +164,17 @@ def from_consensus_item(item: ConsensusForecastsItem) -> AnalystConsensus:
 @dataclass
 class FundamentalContext:
     """Bundle passed into the ensemble's fundamental model — `None` fields
-    mean "no data for this instrument", not "zero"."""
+    mean "no data for this instrument", not "zero".
+
+    `moex_market_cap` and `ras` back the *independent* P/E and P/B shown
+    alongside T-Bank's own values (see mysya.screening) — MOEX ISS for price/
+    capitalization, FNS's bo.nalog.gov.ru for real RSBU net income/equity.
+    Both are `None` whenever that independent pipeline has nothing for this
+    ticker (e.g. no INN mapping, or a bank/insurer not in the FNS dataset)."""
     metrics: FundamentalMetrics | None
     consensus: AnalystConsensus | None
+    moex_market_cap: float | None = None
+    ras: RasFinancials | None = None
 
 
 @dataclass
@@ -275,10 +282,16 @@ class FundamentalReport:
     combined_verdict: str | None
     summary: str
     consensus: AnalystConsensus | None = None
+    moex_market_cap: float | None = None
+    ras: RasFinancials | None = None
 
 
 def build_report(
-    metrics: FundamentalMetrics, technical_verdict: str, consensus: AnalystConsensus | None = None
+    metrics: FundamentalMetrics,
+    technical_verdict: str,
+    consensus: AnalystConsensus | None = None,
+    moex_market_cap: float | None = None,
+    ras: RasFinancials | None = None,
 ) -> FundamentalReport | None:
     if not has_usable_data(metrics):
         return None
@@ -289,6 +302,8 @@ def build_report(
         combined_verdict=combined_verdict(technical_verdict, health),
         summary=build_summary(technical_verdict, health),
         consensus=consensus,
+        moex_market_cap=moex_market_cap,
+        ras=ras,
     )
 
 
@@ -413,25 +428,3 @@ def build_recommendation(
         horizon_label="Долгосрочная идея (месяцы, не дни)",
         rationale=rationale,
     )
-
-
-@dataclass
-class RevenueProjectionPoint:
-    label: str
-    value: float
-    is_projected: bool
-
-
-def project_revenue(metrics: FundamentalMetrics, years: int = 3) -> list[RevenueProjectionPoint] | None:
-    """Extrapolate reported TTM revenue forward using the real 3-year CAGR —
-    a transparent compounding of an actually-reported growth rate, not an
-    analyst or company forecast. `None` when either input is unavailable."""
-    if metrics.revenue_ttm is None or metrics.revenue_growth_3y_pct is None:
-        return None
-
-    growth_rate = metrics.revenue_growth_3y_pct / 100
-    points = [RevenueProjectionPoint(label="Сейчас (TTM)", value=metrics.revenue_ttm, is_projected=False)]
-    for year in range(1, years + 1):
-        value = metrics.revenue_ttm * (1 + growth_rate) ** year
-        points.append(RevenueProjectionPoint(label=f"+{year} г.", value=value, is_projected=True))
-    return points

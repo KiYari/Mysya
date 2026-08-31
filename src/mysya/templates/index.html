@@ -460,10 +460,29 @@
   .forecast-bands { margin: 12px 0 0; }
   .forecast-bands .metric .label { white-space: nowrap; }
 
-  /* --- standalone fundamental card --- */
+  /* --- standalone fundamental card (collapsed <details>) --- */
+  .fund-card { padding: 0; }
   .fund-card .section-title:not(:first-child) { margin-top: 24px; }
-  .fund-header-row { margin-bottom: 14px; }
-  .fund-header-row .badge { font-size: 0.9rem; padding: 6px 14px; }
+  .fund-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 20px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .fund-summary::-webkit-details-marker { display: none; }
+  .fund-summary::before {
+    content: "▸";
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    transition: transform 0.15s ease;
+  }
+  details[open] > .fund-summary::before { transform: rotate(90deg); }
+  .fund-summary-title { margin: 0; flex: 1 1 auto; }
+  .fund-brief { padding: 0 20px 20px; }
+  .fund-forecast-line { font-weight: 600; margin-bottom: 10px; }
 
   .fund-recommendation {
     background: var(--bg);
@@ -491,6 +510,8 @@
   .fund-metric-name { font-weight: 600; font-size: 0.85rem; }
   .fund-metric-value { font-weight: 700; color: var(--accent); white-space: nowrap; }
   .fund-metric-desc { color: var(--text-dim); font-size: 0.78rem; margin-top: 4px; line-height: 1.4; }
+  .fund-metric-self { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--panel-border); }
+  .fund-metric-self .fund-metric-name { color: var(--text-dim); font-weight: 500; }
 
   .fund-how-computed { background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 12px 14px; }
   .fund-how-computed p { margin: 0 0 8px; color: var(--text-dim); font-size: 0.82rem; line-height: 1.5; }
@@ -666,10 +687,44 @@
         <div class="value">{{ "%.2f"|format(result.bond_metrics.accrued_interest) }} {{ result.instrument.currency|upper }}</div>
       </div>
       {% endif %}
+      {% if result.bond_metrics.g_spread_bps is not none %}
+      <div class="metric">
+        <div class="label">G-спред к ОФЗ</div>
+        <div class="value">{{ "%+.0f"|format(result.bond_metrics.g_spread_bps) }} б.п. (бенчмарк {{ "%.2f"|format(result.bond_metrics.g_spread_benchmark_ytm_pct) }}%)</div>
+      </div>
+      {% endif %}
     </div>
     {% if result.bond_metrics.ytm_pct is not none %}
-    <div class="fund-disclaimer">YTM и дюрация — реальные данные MOEX ISS (iss.moex.com), отдельный бесплатный публичный источник от T-Bank API.</div>
+    <div class="fund-disclaimer">YTM, дюрация и G-спред — реальные данные MOEX ISS (iss.moex.com), отдельный бесплатный публичный источник от T-Bank API.</div>
     {% endif %}
+    {% if result.bond_metrics.g_spread_signal is not none %}
+    <div class="fund-disclaimer">{{ result.bond_metrics.g_spread_signal }}</div>
+    {% endif %}
+    {% endif %}
+
+    {% if technical_screen %}
+    <div class="section-title">🔍 Технический скрининг (перекупленность / перепроданность)</div>
+    <div class="metrics">
+      <div class="metric">
+        <div class="label">RSI(14)</div>
+        <div class="value">{{ "%.1f"|format(technical_screen.rsi) }}</div>
+        <div class="metric-pct">{{ technical_screen.rsi_signal }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">Bollinger %B / Z</div>
+        <div class="value">
+          {% if technical_screen.bollinger_pct_b is not none %}{{ "%.2f"|format(technical_screen.bollinger_pct_b) }} / {{ "%.2f"|format(technical_screen.bollinger_z) }}{% else %}н/д{% endif %}
+        </div>
+        <div class="metric-pct">{{ technical_screen.bollinger_signal }}</div>
+      </div>
+      <div class="metric">
+        <div class="label">Stochastic %K / %D</div>
+        <div class="value">
+          {% if technical_screen.stoch_k is not none %}{{ "%.1f"|format(technical_screen.stoch_k) }} / {{ "%.1f"|format(technical_screen.stoch_d) }}{% else %}н/д{% endif %}
+        </div>
+        <div class="metric-pct">{{ technical_screen.stoch_signal }}</div>
+      </div>
+    </div>
     {% endif %}
 
     {% if result.reasons %}

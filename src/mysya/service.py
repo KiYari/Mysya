@@ -9,6 +9,7 @@ from t_tech.invest.exceptions import AioRequestError
 from .analyzer import AnalysisResult, analyze_instrument
 from .chart_builder import build_chart, build_forecast_chart
 from .config import Settings
+from .fns_bfo_client import FnsBfoClient, RasFinancials
 from .forecaster import Forecast, build_forecast
 from .fundamentals import (
     FundamentalContext,
@@ -19,6 +20,7 @@ from .fundamentals import (
     has_usable_data,
 )
 from .moex_client import MoexClient
+from .screening import build_bond_gspread_screen
 from .tbank_client import InstrumentInfo, InstrumentNotFoundError, NoTradingDataError, TBankClient
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,31 @@ def normalize_timeframe(raw: str) -> str:
     return "1h" if timeframe_raw == "1H" else timeframe_raw
 
 
+async def _fetch_independent_valuation_inputs(ticker: str) -> tuple[float | None, RasFinancials | None]:
+    """Independent P/E and P/B inputs — MOEX ISS capitalization and FNS's
+    real standalone RAS net income/equity (mysya.fns_bfo_client) — built
+    without touching T-Bank at all, so the self-computed multiples in
+    mysya.screening are a genuine cross-check rather than a relabeling of
+    the same source. Best-effort: any failure here must never fail the main
+    fundamentals fetch, so both come back `None` rather than raising."""
+    moex_market_cap = None
+    try:
+        async with MoexClient() as moex:
+            snapshot = await moex.get_share_snapshot(ticker)
+            moex_market_cap = snapshot.market_cap if snapshot is not None else None
+    except Exception:
+        logger.exception("MOEX ISS market cap fetch failed for %s", ticker)
+
+    ras = None
+    try:
+        async with FnsBfoClient() as fns:
+            ras = await fns.get_ras_financials(ticker)
+    except Exception:
+        logger.exception("FNS BFO fetch failed for %s", ticker)
+
+    return moex_market_cap, ras
+
+
 async def _fetch_fundamental_context(client: TBankClient, instrument: InstrumentInfo) -> FundamentalContext | None:
     """Best-effort fundamentals + analyst consensus for the ensemble's
     fundamental model — shares only, `None` on any failure or missing
@@ -58,29 +85,39 @@ async def _fetch_fundamental_context(client: TBankClient, instrument: Instrument
     consensus = from_consensus_item(consensus_item) if consensus_item is not None else None
     if metrics is None and consensus is None:
         return None
-    return FundamentalContext(metrics=metrics, consensus=consensus)
+    moex_market_cap, ras = await _fetch_independent_valuation_inputs(instrument.ticker)
+    return FundamentalContext(metrics=metrics, consensus=consensus, moex_market_cap=moex_market_cap, ras=ras)
 
 
 async def _enrich_bond_metrics_from_moex(result: AnalysisResult) -> None:
     """Fill in real YTM/duration/ACI from MOEX ISS (a separate free public
     source — see mysya.moex_client) — T-Bank's own API has no bond
-    analytics at all, only raw candles/coupons. Mutates `result.bond_metrics`
-    in place; a MOEX hiccup must never fail the main bond analysis, so this
-    silently leaves the new fields at their None default on any failure."""
+    analytics at all, only raw candles/coupons. For a corporate bond (not an
+    OFZ itself), also computes G-spread against the real, live OFZ curve.
+    Mutates `result.bond_metrics` in place; a MOEX hiccup must never fail
+    the main bond analysis, so this silently leaves the new fields at their
+    None default on any failure."""
     if result.bond_metrics is None:
         return
     try:
         async with MoexClient() as moex:
             view = await moex.get_bond_analytics(result.instrument.ticker)
+            if view is None:
+                return
+            result.bond_metrics.ytm_pct = view.ytm_pct
+            result.bond_metrics.macaulay_duration_years = view.macaulay_duration_years
+            result.bond_metrics.modified_duration_years = view.modified_duration_years
+            result.bond_metrics.accrued_interest = view.accrued_interest
+
+            if view.board != "TQOB" and view.ytm_pct is not None and view.macaulay_duration_years is not None:
+                ofz_curve = await moex.get_ofz_curve()
+                gspread = build_bond_gspread_screen(view.ytm_pct, view.macaulay_duration_years, ofz_curve)
+                if gspread is not None:
+                    result.bond_metrics.g_spread_bps = gspread.g_spread_bps
+                    result.bond_metrics.g_spread_benchmark_ytm_pct = gspread.benchmark_ytm_pct
+                    result.bond_metrics.g_spread_signal = gspread.signal
     except Exception:
         logger.exception("MOEX ISS bond enrichment failed for %s", result.instrument.ticker)
-        return
-    if view is None:
-        return
-    result.bond_metrics.ytm_pct = view.ytm_pct
-    result.bond_metrics.macaulay_duration_years = view.macaulay_duration_years
-    result.bond_metrics.modified_duration_years = view.modified_duration_years
-    result.bond_metrics.accrued_interest = view.accrued_interest
 
 
 async def run_analysis(
@@ -174,7 +211,13 @@ async def run_fundamentals(settings: Settings, ticker: str) -> tuple[AnalysisRes
     if fundamentals_ctx is None or fundamentals_ctx.metrics is None:
         raise FundamentalsUnavailableError(f"T-Bank не предоставляет фундаментальные данные по «{ticker}».")
 
-    report = build_report(fundamentals_ctx.metrics, result.verdict, fundamentals_ctx.consensus)
+    report = build_report(
+        fundamentals_ctx.metrics,
+        result.verdict,
+        fundamentals_ctx.consensus,
+        fundamentals_ctx.moex_market_cap,
+        fundamentals_ctx.ras,
+    )
     if report is None:
         raise FundamentalsUnavailableError(f"T-Bank не предоставляет фундаментальные данные по «{ticker}».")
 

@@ -13,7 +13,6 @@ from mysya.fundamentals import (
     compute_health_score,
     from_statistic,
     has_usable_data,
-    project_revenue,
 )
 from mysya.tbank_client import StatisticResponse
 
@@ -274,20 +273,3 @@ class TestBuildRecommendation:
         metrics = _metrics(roe_pct=22.4)
         rec = build_recommendation(metrics, None, close=100.0, atr=2.0, support=None, resistance=None)
         assert "Health Score" in rec.rationale
-
-
-class TestProjectRevenue:
-    def test_returns_none_without_revenue_or_growth(self):
-        assert project_revenue(_metrics(revenue_ttm=None, revenue_growth_3y_pct=10.0)) is None
-        assert project_revenue(_metrics(revenue_ttm=1000.0, revenue_growth_3y_pct=None)) is None
-
-    def test_projects_forward_by_compounding_the_real_cagr(self):
-        metrics = _metrics(revenue_ttm=100.0, revenue_growth_3y_pct=10.0)
-        points = project_revenue(metrics, years=3)
-        assert points is not None
-        assert len(points) == 4
-        assert points[0].value == pytest.approx(100.0)
-        assert points[0].is_projected is False
-        assert points[1].value == pytest.approx(110.0)
-        assert points[3].value == pytest.approx(100.0 * 1.1**3)
-        assert all(p.is_projected for p in points[1:])

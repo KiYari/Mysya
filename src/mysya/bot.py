@@ -15,6 +15,7 @@ from .analyzer import AnalysisResult
 from .config import Settings
 from .forecaster import Forecast, ForecastError
 from .fundamentals import FundamentalReport
+from .screening import build_equity_valuation_screen, build_technical_screen
 from .service import (
     AnalysisError,
     FundamentalsUnavailableError,
@@ -177,54 +178,41 @@ def _count(value: float | None) -> str:
 
 
 def _format_fundamentals(ticker: str, report: FundamentalReport) -> str:
+    """Brief fundamental summary — health score, a short price forecast from
+    the real analyst consensus, and the equity valuation (over/under-valued)
+    screen. Full breakdown lives in the "Подробный фундаментальный отчёт"
+    button (`_format_fund_detail`)."""
     m, h = report.metrics, report.health
     lines = [
-        f"📊 *Фундаментальный анализ* — {ticker}",
+        f"📊 *Фундаментальный разбор* — {ticker}",
         f"{h.emoji} Health Score: *{h.score}/100* ({h.label})",
-        "",
-        "🔹 *Оценка (Valuation):*",
     ]
 
-    valuation = [f"{label} {value:.1f}x" for label, value in [
-        ("P/E", m.pe_ratio), ("EV/EBITDA", m.ev_to_ebitda), ("P/B", m.price_to_book), ("P/S", m.price_to_sales),
-    ] if value is not None]
-    lines.append("• " + (" | ".join(valuation) if valuation else "нет данных"))
-
-    growth = []
-    if m.revenue_growth_3y_pct is not None:
-        growth.append(f"Рост выручки 3г: {m.revenue_growth_3y_pct:+.1f}%")
-    if m.roe_pct is not None:
-        growth.append(f"ROE: {m.roe_pct:.1f}%")
-    if growth:
-        lines.append("• " + " | ".join(growth))
-
-    lines += ["", "🛡️ *Долговая нагрузка:*"]
-    if m.net_debt_to_ebitda is not None:
-        flag = "🟢 низкая" if m.net_debt_to_ebitda < 2.0 else ("🔴 высокая" if m.net_debt_to_ebitda > 3.5 else "🟡 умеренная")
-        lines.append(f"• Net Debt/EBITDA: {m.net_debt_to_ebitda:.1f}x ({flag})")
+    if report.consensus and report.consensus.target_price:
+        lines.append(
+            f"📈 Прогноз цены (консенсус аналитиков): `{_money(report.consensus.target_price, report.consensus.currency)}` "
+            f"(`{_money(report.consensus.target_low, report.consensus.currency)}` – "
+            f"`{_money(report.consensus.target_high, report.consensus.currency)}`)"
+        )
     else:
-        lines.append("• Net Debt/EBITDA: н/д")
+        lines.append("📈 Прогноз цены: нет покрытия аналитиками.")
 
-    fcf_flag = "" if m.free_cash_flow is None else ("🟢" if m.free_cash_flow > 0 else "🔴")
-    coverage = f"{m.fixed_charge_coverage:.1f}x" if m.fixed_charge_coverage is not None else "н/д"
-    lines.append(f"• FCF: {_money(m.free_cash_flow, m.currency)} {fcf_flag} | Fixed Charge Coverage: {coverage}")
+    valuation_screen = build_equity_valuation_screen(m, report.moex_market_cap, report.ras)
+    if valuation_screen.metric_signals:
+        lines.append("")
+        lines.append("🔍 *Оценка стоимости:*")
+        for row in valuation_screen.metric_signals:
+            lines.append(f"• {row.label} (T-Bank): {row.value:.1f}x — {row.signal}")
+            if row.self_computed_value is not None:
+                lines.append(
+                    f"   ↳ Самостоятельно (MOEX+РСБУ): {row.self_computed_value:.1f}x — {row.self_computed_signal}"
+                )
 
-    lines += ["", "💰 *Доходность для акционеров:*"]
-    if m.dividend_yield_pct is not None:
-        kind = "форвардная" if m.dividend_yield_is_forward else "trailing"
-        lines.append(f"• Див. доходность ({kind}): ~{m.dividend_yield_pct:.1f}%")
-    else:
-        lines.append("• Дивиденды: не выплачиваются / нет данных")
-    if m.payout_ratio_pct is not None:
-        sustain = "устойчивый" if m.payout_ratio_pct < 80 else "повышенный"
-        lines.append(f"• Payout Ratio: {m.payout_ratio_pct:.0f}% ({sustain})")
+    if report.combined_verdict:
+        lines.append("")
+        lines.append(f"🧭 *Комбинированный вердикт: {report.combined_verdict}*")
 
     lines.append("")
-    lines.append("―" * 20)
-    if report.combined_verdict:
-        lines.append(f"🧭 *Комбинированный вердикт: {report.combined_verdict}*")
-        lines.append("")
-    lines.append("🧠 *Автоматическое резюме* _(без ИИ — детерминированный шаблон)_:")
     lines.append(f"_{report.summary}_")
     return "\n".join(lines)
 
@@ -303,6 +291,19 @@ def _format_result(result: AnalysisResult) -> str:
             )
         if bm.accrued_interest is not None:
             lines.append(f"НКД: `{bm.accrued_interest:.2f} {instrument.currency}`")
+        if bm.g_spread_bps is not None:
+            lines.append(f"G-спред к ОФЗ: `{bm.g_spread_bps:+.0f}` б.п. (бенчмарк `{bm.g_spread_benchmark_ytm_pct:.2f}%`)")
+            if bm.g_spread_signal:
+                lines.append(f"_{bm.g_spread_signal}_")
+
+    screen = build_technical_screen(result.df, result.rsi)
+    lines.append("")
+    lines.append("🔍 *Технический скрининг:*")
+    lines.append(f"• RSI: {screen.rsi_signal}")
+    if screen.bollinger_z is not None:
+        lines.append(f"• Bollinger Z={screen.bollinger_z:.2f}: {screen.bollinger_signal}")
+    if screen.stoch_k is not None:
+        lines.append(f"• Stochastic %K={screen.stoch_k:.1f}: {screen.stoch_signal}")
 
     lines.append("")
     lines.append(f"*Вердикт: {result.verdict}*")

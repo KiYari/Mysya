@@ -73,6 +73,13 @@ class BondAnalyticsView:
 
 
 @dataclass
+class OfzCurvePoint:
+    secid: str
+    ytm_pct: float
+    duration_years: float
+
+
+@dataclass
 class AmortizationEvent:
     amort_date: date
     face_value_before: float
@@ -240,3 +247,30 @@ class MoexClient:
                 )
             )
         return events
+
+    async def get_ofz_curve(self, board: str = "TQOB") -> list[OfzCurvePoint]:
+        """Real OFZ (Russian govt bond) yield curve, built from every
+        currently-traded issue on `board` — used as the risk-free benchmark
+        for corporate-bond G-spread. Genuine live market data (verified: ~90
+        issues), not a fabricated or modeled curve; sorted by duration for
+        interpolation.
+        """
+        url = f"{self._base_url}/engines/stock/markets/bonds/boards/{board}/securities.json"
+        try:
+            payload = await _get_json(self._client, url, params={"iss.only": "marketdata_yields"})
+        except MoexApiError:
+            logger.exception("MOEX ISS OFZ curve fetch failed (board=%s)", board)
+            return []
+
+        block = payload.get("marketdata_yields") or {}
+        columns = block.get("columns", [])
+        points: list[OfzCurvePoint] = []
+        for row in block.get("data", []):
+            item = dict(zip(columns, row))
+            ytm = item.get("EFFECTIVEYIELD")
+            duration_days = item.get("DURATION")
+            secid = item.get("SECID")
+            if ytm is None or not duration_days or not secid:
+                continue
+            points.append(OfzCurvePoint(secid=secid, ytm_pct=ytm, duration_years=duration_days / 365))
+        return sorted(points, key=lambda p: p.duration_years)
